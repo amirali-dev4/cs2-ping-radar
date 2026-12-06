@@ -1,0 +1,190 @@
+package com.example.core.network
+
+import com.example.core.model.PingResult
+import com.example.core.model.PingStatus
+import com.example.core.model.SdrPop
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+sealed interface ScanEvent {
+  data class PopStarted(val pop: SdrPop) : ScanEvent
+  data class PopCompleted(
+    val pop: SdrPop,
+    val result: PingResult,
+    val completedCount: Int,
+    val totalCount: Int
+  ) : ScanEvent
+}
+
+/**
+ * Executes 3-sample UDP probes (2,000ms timeout) targeting Valve SDR relay IP:Port endpoints
+ * off the main thread and computes average RTT, jitter, packet loss, and stability score.
+ */
+class PingEngine(
+  private val prober: UdpProber = RealUdpProber(),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val samplesPerPop: Int = DEFAULT_SAMPLES,
+  private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+  private val maxConcurrency: Int = DEFAULT_CONCURRENCY
+) {
+
+  suspend fun probePop(
+    pop: SdrPop,
+    nowMillis: Long = System.currentTimeMillis()
+  ): PingResult = withContext(ioDispatcher) {
+    val relay = pop.primaryRelay
+    if (relay == null) {
+      return@withContext PingResult(
+        popId = pop.id,
+        testedIp = "",
+        testedPort = 0,
+        avgPingMs = null,
+        jitterMs = 0,
+        packetLossPercent = 100,
+        status = PingStatus.OFFLINE,
+        stabilityScore = 0,
+        lastTestedAt = nowMillis
+      )
+    }
+
+    val samples = ArrayList<Int>(samplesPerPop)
+    var failures = 0
+
+    repeat(samplesPerPop) {
+      val rtt = prober.probeUdpOnce(
+        ip = relay.ip,
+        port = relay.port,
+        timeoutMs = timeoutMs
+      )
+      if (rtt != null) {
+        samples.add(rtt)
+      } else {
+        failures++
+      }
+    }
+
+    computeResult(
+      popId = pop.id,
+      testedIp = relay.ip,
+      testedPort = relay.port,
+      samples = samples,
+      totalSamples = samplesPerPop,
+      failureCount = failures,
+      timestampMillis = nowMillis
+    )
+  }
+
+  /**
+   * Scans all SDR [pops] concurrently (bounded by [maxConcurrency]) and streams progress events.
+   */
+  fun scanAll(pops: List<SdrPop>): Flow<ScanEvent> = channelFlow {
+    if (pops.isEmpty()) return@channelFlow
+    val semaphore = Semaphore(maxConcurrency)
+    val total = pops.size
+    var completed = 0
+    val counterLock = Any()
+
+    coroutineScope {
+      val jobs = pops.map { pop ->
+        async(ioDispatcher) {
+          semaphore.withPermit {
+            send(ScanEvent.PopStarted(pop))
+            val result = probePop(pop)
+            val currentCompleted = synchronized(counterLock) {
+              completed += 1
+              completed
+            }
+            send(
+              ScanEvent.PopCompleted(
+                pop = pop,
+                result = result,
+                completedCount = currentCompleted,
+                totalCount = total
+              )
+            )
+          }
+        }
+      }
+      jobs.awaitAll()
+    }
+  }
+
+  companion object {
+    const val DEFAULT_SAMPLES = 3
+    const val DEFAULT_TIMEOUT_MS = 2000
+    const val DEFAULT_CONCURRENCY = 6
+
+    fun computeResult(
+      popId: String,
+      testedIp: String,
+      testedPort: Int,
+      samples: List<Int>,
+      totalSamples: Int,
+      failureCount: Int,
+      timestampMillis: Long
+    ): PingResult {
+      val packetLossPercent = if (totalSamples <= 0) {
+        100
+      } else {
+        ((failureCount.toDouble() / totalSamples.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+      }
+
+      if (samples.isEmpty()) {
+        return PingResult(
+          popId = popId,
+          testedIp = testedIp,
+          testedPort = testedPort,
+          avgPingMs = null,
+          jitterMs = 0,
+          packetLossPercent = 100,
+          status = PingStatus.OFFLINE,
+          stabilityScore = 0,
+          lastTestedAt = timestampMillis
+        )
+      }
+
+      val avgPing = samples.average().roundToInt().coerceAtLeast(1)
+      val jitter = calculateJitter(samples)
+      val status = PingStatus.fromPingMs(avgPing)
+      val stability = calculateStabilityScore(avgPing, jitter, packetLossPercent)
+
+      return PingResult(
+        popId = popId,
+        testedIp = testedIp,
+        testedPort = testedPort,
+        avgPingMs = avgPing,
+        jitterMs = jitter,
+        packetLossPercent = packetLossPercent,
+        status = status,
+        stabilityScore = stability,
+        lastTestedAt = timestampMillis
+      )
+    }
+
+    fun calculateJitter(samples: List<Int>): Int {
+      if (samples.size < 2) return 0
+      var totalDiff = 0
+      for (i in 1 until samples.size) {
+        totalDiff += abs(samples[i] - samples[i - 1])
+      }
+      return (totalDiff.toDouble() / (samples.size - 1).toDouble()).roundToInt()
+    }
+
+    fun calculateStabilityScore(avgPingMs: Int, jitterMs: Int, packetLossPercent: Int): Int {
+      val lossPenalty = packetLossPercent * 1.4
+      val jitterPenalty = jitterMs * 1.2
+      val latencyPenalty = ((avgPingMs - 30).coerceAtLeast(0)) * 0.25
+      return (100.0 - lossPenalty - jitterPenalty - latencyPenalty).roundToInt().coerceIn(5, 100)
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "CS2 Ping Radar",
+  "description": "Real-time CS2 game server ping radar across countries worldwide with bilingual Persian (RTL) and English (LTR) support, live world map, and 24h latency telemetry.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

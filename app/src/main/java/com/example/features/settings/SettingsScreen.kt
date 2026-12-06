@@ -1,0 +1,365 @@
+package com.example.features.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.model.AppLanguage
+import com.example.core.model.AppThemeMode
+import com.example.core.util.NumberFormatter
+import com.example.features.radar.RadarUiState
+import com.example.shared.CyberBackground
+import com.example.shared.GlassCard
+import com.example.shared.LocalActiveLocale
+import com.example.ui.theme.LocalRadarColors
+
+@Composable
+fun SettingsScreen(
+  uiState: RadarUiState,
+  onSelectLanguage: (AppLanguage) -> Unit,
+  onSelectTheme: (AppThemeMode) -> Unit,
+  onTogglePersianDigits: (Boolean) -> Unit,
+  onToggleAutoRefresh: (Boolean) -> Unit,
+  onSelectRefreshInterval: (Int) -> Unit,
+  onRefreshSdrList: () -> Unit,
+  onClearCache: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val localeInfo = LocalActiveLocale.current
+  val prefs = uiState.preferences
+
+  CyberBackground(modifier = modifier) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .statusBarsPadding()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+      Text(
+        text = stringResource(R.string.settings_title),
+        style = MaterialTheme.typography.headlineMedium,
+        color = colors.textPrimary,
+        fontWeight = FontWeight.Bold
+      )
+
+      // Section 1: Language & Appearance
+      SettingsSectionTitle(stringResource(R.string.settings_section_appearance))
+      GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+          Text(
+            text = stringResource(R.string.settings_language),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary
+          )
+          val activeIsPersian = localeInfo.isPersian
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            OptionChip(
+              label = stringResource(R.string.settings_language_en),
+              selected = !activeIsPersian,
+              onClick = { onSelectLanguage(AppLanguage.EN) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("lang_en_button")
+            )
+            OptionChip(
+              label = stringResource(R.string.settings_language_fa),
+              selected = activeIsPersian,
+              onClick = { onSelectLanguage(AppLanguage.FA) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("lang_fa_button")
+            )
+          }
+
+          Text(
+            text = stringResource(R.string.settings_theme),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            OptionChip(
+              label = stringResource(R.string.settings_theme_dark),
+              selected = prefs.themeMode == AppThemeMode.DARK,
+              onClick = { onSelectTheme(AppThemeMode.DARK) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("theme_dark_button")
+            )
+            OptionChip(
+              label = stringResource(R.string.settings_theme_light),
+              selected = prefs.themeMode == AppThemeMode.LIGHT,
+              onClick = { onSelectTheme(AppThemeMode.LIGHT) },
+              modifier = Modifier
+                .weight(1f)
+                .testTag("theme_light_button")
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_persian_digits),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+              )
+              Text(
+                text = stringResource(R.string.settings_persian_digits_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+              )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+              checked = prefs.usePersianDigits,
+              onCheckedChange = onTogglePersianDigits,
+              colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.accentCyan,
+                checkedTrackColor = colors.accentCyan.copy(alpha = 0.3f)
+              ),
+              modifier = Modifier.testTag("persian_digits_switch")
+            )
+          }
+        }
+      }
+
+      // Section 2: Radar & UDP Probe Engine
+      SettingsSectionTitle(stringResource(R.string.settings_section_radar))
+      GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_auto_refresh),
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary
+              )
+              Text(
+                text = stringResource(R.string.settings_auto_refresh_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary
+              )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+              checked = prefs.autoRefreshEnabled,
+              onCheckedChange = onToggleAutoRefresh,
+              colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.accentCyan,
+                checkedTrackColor = colors.accentCyan.copy(alpha = 0.3f)
+              ),
+              modifier = Modifier.testTag("auto_refresh_switch")
+            )
+          }
+
+          if (prefs.autoRefreshEnabled) {
+            Text(
+              text = stringResource(R.string.settings_refresh_interval),
+              style = MaterialTheme.typography.titleMedium,
+              color = colors.textPrimary
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              listOf(30, 60, 120, 300).forEach { sec ->
+                OptionChip(
+                  label = stringResource(
+                    R.string.settings_interval_seconds,
+                    NumberFormatter.formatInt(sec, prefs.usePersianDigits)
+                  ),
+                  selected = prefs.autoRefreshIntervalSec == sec,
+                  onClick = { onSelectRefreshInterval(sec) },
+                  modifier = Modifier.weight(1f)
+                )
+              }
+            }
+          }
+        }
+      }
+
+      // Section 3: Valve SDR Network
+      SettingsSectionTitle(stringResource(R.string.settings_section_sdr))
+      GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          Text(
+            text = stringResource(R.string.settings_sdr_description),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+          )
+
+          Text(
+            text = stringResource(
+              R.string.settings_sdr_cached_count,
+              NumberFormatter.formatInt(uiState.allPops.size, prefs.usePersianDigits)
+            ),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.accentCyan
+          )
+
+          Button(
+            onClick = onRefreshSdrList,
+            enabled = !uiState.isRefreshingSdrList,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(50.dp)
+              .testTag("refresh_sdr_list_button"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = colors.accentCyan,
+              contentColor = if (colors.isDark) Color(0xFF00141A) else Color.White
+            )
+          ) {
+            if (uiState.isRefreshingSdrList) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = if (colors.isDark) Color(0xFF00141A) else Color.White
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = stringResource(R.string.settings_refreshing_sdr),
+                fontWeight = FontWeight.Bold
+              )
+            } else {
+              Icon(
+                Icons.Rounded.CloudSync,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = stringResource(R.string.settings_refresh_sdr_list),
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+
+          OutlinedButton(
+            onClick = onClearCache,
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("clear_cache_button"),
+            shape = RoundedCornerShape(14.dp)
+          ) {
+            Icon(
+              Icons.Rounded.DeleteSweep,
+              contentDescription = null,
+              tint = colors.accentOrange,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = stringResource(R.string.settings_clear_cache),
+              color = colors.accentOrange
+            )
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(24.dp))
+    }
+  }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+  val colors = LocalRadarColors.current
+  Text(
+    text = title,
+    style = MaterialTheme.typography.labelLarge,
+    color = colors.accentCyan,
+    fontWeight = FontWeight.Bold
+  )
+}
+
+@Composable
+private fun OptionChip(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(14.dp))
+      .background(
+        if (selected) colors.accentCyan.copy(alpha = 0.22f) else colors.glassSurfaceElevated
+      )
+      .border(
+        width = 1.dp,
+        color = if (selected) colors.accentCyan else colors.glassBorderStart.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(14.dp)
+      )
+      .clickable(onClick = onClick)
+      .padding(horizontal = 12.dp, vertical = 12.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      color = if (selected) colors.accentCyan else colors.textSecondary,
+      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+    )
+  }
+}

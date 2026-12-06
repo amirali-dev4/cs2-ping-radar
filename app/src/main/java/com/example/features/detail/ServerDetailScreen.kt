@@ -1,0 +1,613 @@
+package com.example.features.detail
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.core.model.PingHistoryPoint
+import com.example.core.model.SdrPopWithPing
+import com.example.core.util.NumberFormatter
+import com.example.shared.AnimatedPingDisplay
+import com.example.shared.CyberBackground
+import com.example.shared.GlassCard
+import com.example.shared.LocalActiveLocale
+import com.example.shared.PingStatusChip
+import com.example.ui.theme.LocalRadarColors
+import com.example.ui.theme.numericDisplayFont
+import com.example.ui.theme.pingMsColor
+import kotlinx.coroutines.flow.Flow
+import kotlin.math.roundToInt
+
+@Composable
+fun ServerDetailScreen(
+  popWithPing: SdrPopWithPing,
+  historyFlow: Flow<List<PingHistoryPoint>>,
+  usePersianDigits: Boolean,
+  onBack: () -> Unit,
+  onRetest: () -> Unit,
+  onShowCopiedToast: (String) -> Unit
+) {
+  val colors = LocalRadarColors.current
+  val localeInfo = LocalActiveLocale.current
+  val clipboardManager = LocalClipboardManager.current
+  val haptics = LocalHapticFeedback.current
+  val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+  val pop = popWithPing.pop
+  val ping = popWithPing.pingResult
+  val testedIp = ping?.testedIp?.takeIf { it.isNotBlank() } ?: pop.primaryRelay?.ip ?: "--"
+  val testedPort = ping?.testedPort?.takeIf { it > 0 } ?: pop.primaryRelay?.port ?: 27015
+  val relayEndpoint = "$testedIp:$testedPort"
+
+  CyberBackground {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .statusBarsPadding()
+        .navigationBarsPadding()
+    ) {
+      // Top Bar
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        IconButton(
+          onClick = onBack,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("detail_back_button")
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = stringResource(R.string.cd_back),
+            tint = colors.textPrimary
+          )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(text = pop.flag, fontSize = 26.sp)
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(
+              R.string.detail_valve_sdr_title,
+              pop.localizedName(localeInfo.isPersian)
+            ),
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary
+          )
+          Text(
+            text = "${pop.localizedRegion(localeInfo.isPersian)} • ${pop.id.uppercase()}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+          )
+        }
+        PingStatusChip(status = popWithPing.effectiveStatus)
+      }
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+      ) {
+        // Hero Latency + Tested Relay Info Card
+        GlassCard(
+          modifier = Modifier.fillMaxWidth(),
+          glowColor = pingMsColor(ping?.avgPingMs, colors.isDark),
+          elevated = true
+        ) {
+          Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column {
+                Text(
+                  text = stringResource(R.string.detail_title),
+                  style = MaterialTheme.typography.labelLarge,
+                  color = colors.accentCyan
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                AnimatedPingDisplay(
+                  pingMs = ping?.avgPingMs,
+                  status = popWithPing.effectiveStatus,
+                  usePersianDigits = usePersianDigits,
+                  fontSize = 46.sp
+                )
+              }
+              StabilityRingGauge(
+                score = ping?.stabilityScore ?: 0,
+                usePersianDigits = usePersianDigits
+              )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              InfoMetricBox(
+                label = stringResource(R.string.detail_tested_relay),
+                value = relayEndpoint,
+                modifier = Modifier.weight(1.4f)
+              )
+              InfoMetricBox(
+                label = stringResource(R.string.detail_pop_code),
+                value = pop.id.uppercase(),
+                modifier = Modifier.weight(0.7f)
+              )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              InfoMetricBox(
+                label = stringResource(R.string.detail_pop_region),
+                value = "${pop.localizedDisplayTitle(localeInfo.isPersian)} • ${stringResource(pop.continent.labelRes)}",
+                modifier = Modifier.weight(1.2f)
+              )
+              InfoMetricBox(
+                label = stringResource(R.string.detail_relay_count),
+                value = NumberFormatter.formatInt(pop.relays.size, usePersianDigits),
+                modifier = Modifier.weight(0.6f)
+              )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            InfoMetricBox(
+              label = stringResource(R.string.detail_protocol),
+              value = stringResource(R.string.detail_protocol_udp_value),
+              modifier = Modifier.fillMaxWidth()
+            )
+          }
+        }
+
+        // Stability Metrics Row (Jitter + Packet Loss)
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(18.dp)) {
+            Text(
+              text = stringResource(R.string.detail_stability_title),
+              style = MaterialTheme.typography.titleMedium,
+              color = colors.textPrimary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              StatColumn(
+                label = stringResource(R.string.detail_jitter),
+                value = if (ping != null) {
+                  "${NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)} ${stringResource(R.string.unit_ms)}"
+                } else {
+                  stringResource(R.string.ping_untested)
+                },
+                accent = colors.accentCyan
+              )
+              StatColumn(
+                label = stringResource(R.string.detail_packet_loss),
+                value = if (ping != null) {
+                  "${NumberFormatter.formatInt(ping.packetLossPercent, usePersianDigits)}${stringResource(R.string.unit_percent)}"
+                } else {
+                  stringResource(R.string.ping_untested)
+                },
+                accent = if ((ping?.packetLossPercent ?: 0) > 0) colors.accentRed else colors.accentGreen
+              )
+              StatColumn(
+                label = stringResource(R.string.detail_stability_score),
+                value = if (ping != null) {
+                  "${NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)}${stringResource(R.string.unit_percent)}"
+                } else {
+                  stringResource(R.string.ping_untested)
+                },
+                accent = colors.accentPurple
+              )
+            }
+          }
+        }
+
+        // 24h Ping History Chart
+        PingHistoryChartCard(
+          history = history,
+          usePersianDigits = usePersianDigits
+        )
+      }
+
+      // Action Buttons Row
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
+        OutlinedButton(
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            clipboardManager.setText(AnnotatedString(relayEndpoint))
+            onShowCopiedToast(relayEndpoint)
+          },
+          modifier = Modifier
+            .weight(1f)
+            .height(52.dp)
+            .testTag("detail_copy_ip_button"),
+          shape = RoundedCornerShape(16.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = stringResource(R.string.cd_copy_ip),
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(R.string.detail_copy_ip),
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+
+        Button(
+          onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onRetest()
+          },
+          modifier = Modifier
+            .weight(1f)
+            .height(52.dp)
+            .testTag("detail_retest_button"),
+          shape = RoundedCornerShape(16.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = colors.accentCyan,
+            contentColor = if (colors.isDark) Color(0xFF00141A) else Color.White
+          )
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = stringResource(R.string.cd_retest_pop),
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(R.string.detail_retest),
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun InfoMetricBox(
+  label: String,
+  value: String,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  Column(modifier = modifier) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = colors.textSecondary
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+      text = value,
+      style = MaterialTheme.typography.bodyLarge,
+      color = colors.textPrimary,
+      fontWeight = FontWeight.SemiBold
+    )
+  }
+}
+
+@Composable
+private fun StatColumn(
+  label: String,
+  value: String,
+  accent: Color
+) {
+  val colors = LocalRadarColors.current
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(
+      text = value,
+      style = MaterialTheme.typography.titleLarge,
+      color = accent,
+      fontWeight = FontWeight.Bold
+    )
+    Spacer(modifier = Modifier.height(2.dp))
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = colors.textSecondary
+    )
+  }
+}
+
+@Composable
+private fun StabilityRingGauge(
+  score: Int,
+  usePersianDigits: Boolean
+) {
+  val colors = LocalRadarColors.current
+  val sweep = (score.coerceIn(0, 100) / 100f) * 360f
+  val ringColor = when {
+    score >= 80 -> colors.accentGreen
+    score >= 55 -> colors.accentYellow
+    else -> colors.accentRed
+  }
+
+  Box(
+    modifier = Modifier.size(86.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val stroke = 7.dp.toPx()
+      drawArc(
+        color = colors.glassSurfaceElevated,
+        startAngle = 0f,
+        sweepAngle = 360f,
+        useCenter = false,
+        style = Stroke(width = stroke, cap = StrokeCap.Round),
+        size = Size(size.width - stroke, size.height - stroke),
+        topLeft = Offset(stroke / 2f, stroke / 2f)
+      )
+      drawArc(
+        color = ringColor,
+        startAngle = -90f,
+        sweepAngle = sweep,
+        useCenter = false,
+        style = Stroke(width = stroke, cap = StrokeCap.Round),
+        size = Size(size.width - stroke, size.height - stroke),
+        topLeft = Offset(stroke / 2f, stroke / 2f)
+      )
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      Text(
+        text = "${NumberFormatter.formatInt(score, usePersianDigits)}%",
+        fontFamily = numericDisplayFont(usePersianDigits),
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        color = colors.textPrimary
+      )
+      Text(
+        text = stringResource(R.string.detail_stability_score),
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.textSecondary,
+        fontSize = 9.sp
+      )
+    }
+  }
+}
+
+@Composable
+private fun PingHistoryChartCard(
+  history: List<PingHistoryPoint>,
+  usePersianDigits: Boolean
+) {
+  val colors = LocalRadarColors.current
+  val localeInfo = LocalActiveLocale.current
+  val validPoints = remember(history) { history.filter { it.pingMs != null } }
+  var selectedIdx by remember(validPoints) { mutableStateOf<Int?>(null) }
+
+  GlassCard(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.padding(18.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = stringResource(R.string.detail_chart_title),
+          style = MaterialTheme.typography.titleMedium,
+          color = colors.textPrimary
+        )
+        val inspected = selectedIdx?.let { validPoints.getOrNull(it) } ?: validPoints.lastOrNull()
+        if (inspected?.pingMs != null) {
+          Text(
+            text = "${
+              NumberFormatter.formatInt(inspected.pingMs, usePersianDigits)
+            } ${stringResource(R.string.unit_ms)} • ${
+              NumberFormatter.formatShortTime(inspected.timestampMillis, localeInfo.locale, usePersianDigits)
+            }",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.accentCyan
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      if (validPoints.size < 2) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(140.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = stringResource(R.string.detail_chart_empty),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+          )
+        }
+      } else {
+        val pings = validPoints.mapNotNull { it.pingMs }
+        val minPing = pings.minOrNull() ?: 0
+        val maxPing = pings.maxOrNull() ?: 100
+        val avgPing = pings.average().roundToInt()
+        val yMin = (minPing - 10).coerceAtLeast(0)
+        val yMax = (maxPing + 15).coerceAtLeast(yMin + 20)
+
+        Canvas(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(170.dp)
+            .pointerInput(validPoints) {
+              detectTapGestures { offset ->
+                val idx = ((offset.x / size.width.toFloat()) * (validPoints.size - 1))
+                  .roundToInt()
+                  .coerceIn(0, validPoints.lastIndex)
+                selectedIdx = idx
+              }
+            }
+            .pointerInput(validPoints) {
+              detectHorizontalDragGestures { change, _ ->
+                val idx = ((change.position.x / size.width.toFloat()) * (validPoints.size - 1))
+                  .roundToInt()
+                  .coerceIn(0, validPoints.lastIndex)
+                selectedIdx = idx
+              }
+            }
+            .testTag("detail_24h_chart")
+        ) {
+          val w = size.width
+          val h = size.height
+          val span = (yMax - yMin).coerceAtLeast(1).toFloat()
+
+          for (i in 0..3) {
+            val y = h * (i / 3f)
+            drawLine(
+              color = colors.textSecondary.copy(alpha = 0.2f),
+              start = Offset(0f, y),
+              end = Offset(w, y),
+              strokeWidth = 1.dp.toPx(),
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+            )
+          }
+
+          val coords = validPoints.mapIndexed { index, pt ->
+            val x = (index.toFloat() / (validPoints.size - 1).coerceAtLeast(1)) * w
+            val normY = ((pt.pingMs ?: yMin) - yMin) / span
+            val y = h - (normY * (h - 16.dp.toPx())) - 8.dp.toPx()
+            Offset(x, y)
+          }
+
+          val linePath = Path().apply {
+            coords.forEachIndexed { idx, pt ->
+              if (idx == 0) {
+                moveTo(pt.x, pt.y)
+              } else {
+                val prev = coords[idx - 1]
+                val midX = (prev.x + pt.x) / 2f
+                cubicTo(midX, prev.y, midX, pt.y, pt.x, pt.y)
+              }
+            }
+          }
+
+          val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, h)
+            lineTo(coords.first().x, h)
+            close()
+          }
+
+          drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+              listOf(colors.accentCyan.copy(alpha = 0.34f), Color.Transparent)
+            )
+          )
+
+          drawPath(
+            path = linePath,
+            brush = Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentPurple)),
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+          )
+
+          coords.forEachIndexed { idx, pt ->
+            val isHighlighted = selectedIdx == idx
+            drawCircle(
+              color = if (isHighlighted) colors.accentGreen else colors.accentCyan,
+              radius = if (isHighlighted) 6.dp.toPx() else 3.5.dp.toPx(),
+              center = pt
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+          StatColumn(
+            label = stringResource(R.string.detail_chart_min),
+            value = "${NumberFormatter.formatInt(minPing, usePersianDigits)} ${stringResource(R.string.unit_ms)}",
+            accent = colors.accentGreen
+          )
+          StatColumn(
+            label = stringResource(R.string.detail_chart_avg),
+            value = "${NumberFormatter.formatInt(avgPing, usePersianDigits)} ${stringResource(R.string.unit_ms)}",
+            accent = colors.accentCyan
+          )
+          StatColumn(
+            label = stringResource(R.string.detail_chart_max),
+            value = "${NumberFormatter.formatInt(maxPing, usePersianDigits)} ${stringResource(R.string.unit_ms)}",
+            accent = colors.accentOrange
+          )
+        }
+      }
+    }
+  }
+}

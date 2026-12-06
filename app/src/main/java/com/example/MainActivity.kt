@@ -1,0 +1,385 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.core.model.AppThemeMode
+import com.example.core.util.NumberFormatter
+import com.example.features.detail.ServerDetailScreen
+import com.example.features.home.HomeScreen
+import com.example.features.map.WorldMapScreen
+import com.example.features.radar.RadarToast
+import com.example.features.radar.RadarViewModel
+import com.example.features.settings.SettingsScreen
+import com.example.features.splash.OnboardingScreen
+import com.example.features.splash.SplashScreen
+import com.example.shared.LocalActiveLocale
+import com.example.shared.ProvideAppLocale
+import com.example.ui.theme.CS2PingRadarTheme
+import com.example.ui.theme.LocalRadarColors
+import kotlinx.coroutines.launch
+
+object RadarRoutes {
+  const val SPLASH = "splash"
+  const val ONBOARDING = "onboarding"
+  const val HOME = "home"
+  const val MAP = "map"
+  const val SETTINGS = "settings"
+  const val DETAIL_PATTERN = "detail/{popId}"
+  fun detail(popId: String) = "detail/$popId"
+}
+
+private data class TopLevelDestination(
+  val route: String,
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val tag: String
+)
+
+private val TOP_DESTINATIONS = listOf(
+  TopLevelDestination(
+    route = RadarRoutes.HOME,
+    labelRes = R.string.nav_radar,
+    selectedIcon = Icons.Rounded.Radar,
+    unselectedIcon = Icons.Outlined.Radar,
+    tag = "nav_radar"
+  ),
+  TopLevelDestination(
+    route = RadarRoutes.MAP,
+    labelRes = R.string.nav_map,
+    selectedIcon = Icons.Rounded.Public,
+    unselectedIcon = Icons.Outlined.Public,
+    tag = "nav_map"
+  ),
+  TopLevelDestination(
+    route = RadarRoutes.SETTINGS,
+    labelRes = R.string.nav_settings,
+    selectedIcon = Icons.Rounded.Settings,
+    unselectedIcon = Icons.Outlined.Settings,
+    tag = "nav_settings"
+  )
+)
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      CS2PingRadarApp()
+    }
+  }
+}
+
+@Composable
+fun CS2PingRadarApp(
+  viewModel: RadarViewModel = viewModel()
+) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val isDark = uiState.preferences.themeMode == AppThemeMode.DARK
+
+  ProvideAppLocale(appLanguage = uiState.preferences.language) {
+    val activeLocale = LocalActiveLocale.current
+    CS2PingRadarTheme(
+      darkTheme = isDark,
+      isPersian = activeLocale.isPersian
+    ) {
+      val navController = rememberNavController()
+      val snackbarHostState = remember { SnackbarHostState() }
+      val scope = rememberCoroutineScope()
+      val localizedContext = LocalContext.current
+      val radarColors = LocalRadarColors.current
+
+      LaunchedEffect(viewModel, localizedContext, activeLocale.isPersian, uiState.preferences.usePersianDigits) {
+        viewModel.toastEvents.collect { toast ->
+          val message = when (toast) {
+            is RadarToast.MessageRes -> {
+              if (toast.args.isEmpty()) {
+                localizedContext.getString(toast.resId)
+              } else {
+                localizedContext.getString(toast.resId, *toast.args.toTypedArray())
+              }
+            }
+            is RadarToast.ScanDone -> {
+              val best = toast.bestPop
+              val ping = best?.pingResult?.avgPingMs
+              if (best != null && ping != null) {
+                localizedContext.getString(
+                  R.string.scan_completed_toast,
+                  best.pop.localizedDisplayTitle(activeLocale.isPersian),
+                  NumberFormatter.formatInt(ping, uiState.preferences.usePersianDigits)
+                )
+              } else {
+                localizedContext.getString(R.string.scan_completed_none_toast)
+              }
+            }
+          }
+          snackbarHostState.showSnackbar(message)
+        }
+      }
+
+      val navBackStackEntry by navController.currentBackStackEntryAsState()
+      val currentRoute = navBackStackEntry?.destination?.route
+      val showTopLevelNav = currentRoute in setOf(
+        RadarRoutes.HOME,
+        RadarRoutes.MAP,
+        RadarRoutes.SETTINGS
+      )
+
+      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 720.dp
+
+        Scaffold(
+          containerColor = Color.Transparent,
+          contentWindowInsets = WindowInsets.navigationBars,
+          snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+          bottomBar = {
+            if (showTopLevelNav && !useNavRail) {
+              NavigationBar(
+                containerColor = if (radarColors.isDark) {
+                  Color(0xE60B0C24)
+                } else {
+                  Color(0xF0FFFFFF)
+                },
+                tonalElevation = 0.dp
+              ) {
+                TOP_DESTINATIONS.forEach { dest ->
+                  val selected = currentRoute == dest.route
+                  NavigationBarItem(
+                    selected = selected,
+                    onClick = {
+                      navController.navigate(dest.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                          saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                      }
+                    },
+                    icon = {
+                      Icon(
+                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                        contentDescription = stringResource(dest.labelRes)
+                      )
+                    },
+                    label = { Text(stringResource(dest.labelRes)) },
+                    colors = NavigationBarItemDefaults.colors(
+                      selectedIconColor = radarColors.accentCyan,
+                      selectedTextColor = radarColors.accentCyan,
+                      indicatorColor = radarColors.accentCyan.copy(alpha = 0.16f),
+                      unselectedIconColor = radarColors.textSecondary,
+                      unselectedTextColor = radarColors.textSecondary
+                    ),
+                    modifier = Modifier.testTag(dest.tag)
+                  )
+                }
+              }
+            }
+          }
+        ) { innerPadding ->
+          Row(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(innerPadding)
+          ) {
+            if (showTopLevelNav && useNavRail) {
+              NavigationRail(
+                containerColor = if (radarColors.isDark) {
+                  Color(0xE60B0C24)
+                } else {
+                  Color(0xF0FFFFFF)
+                }
+              ) {
+                TOP_DESTINATIONS.forEach { dest ->
+                  val selected = currentRoute == dest.route
+                  NavigationRailItem(
+                    selected = selected,
+                    onClick = {
+                      navController.navigate(dest.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                          saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                      }
+                    },
+                    icon = {
+                      Icon(
+                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                        contentDescription = stringResource(dest.labelRes)
+                      )
+                    },
+                    label = { Text(stringResource(dest.labelRes)) },
+                    colors = NavigationRailItemDefaults.colors(
+                      selectedIconColor = radarColors.accentCyan,
+                      selectedTextColor = radarColors.accentCyan,
+                      indicatorColor = radarColors.accentCyan.copy(alpha = 0.16f),
+                      unselectedIconColor = radarColors.textSecondary,
+                      unselectedTextColor = radarColors.textSecondary
+                    ),
+                    modifier = Modifier.testTag(dest.tag)
+                  )
+                }
+              }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+              NavHost(
+                navController = navController,
+                startDestination = RadarRoutes.SPLASH
+              ) {
+                composable(RadarRoutes.SPLASH) {
+                  SplashScreen(
+                    onboardingCompleted = uiState.preferences.onboardingCompleted,
+                    isReady = !uiState.isInitialLoading,
+                    onNavigateNext = { showOnboarding ->
+                      val target = if (showOnboarding) RadarRoutes.ONBOARDING else RadarRoutes.HOME
+                      navController.navigate(target) {
+                        popUpTo(RadarRoutes.SPLASH) { inclusive = true }
+                      }
+                      if (!showOnboarding && uiState.lastScanTimeMillis == null) {
+                        viewModel.startFullScan(silent = true)
+                      }
+                    }
+                  )
+                }
+
+                composable(RadarRoutes.ONBOARDING) {
+                  OnboardingScreen(
+                    onFinishOnboarding = {
+                      viewModel.completeOnboarding()
+                      navController.navigate(RadarRoutes.HOME) {
+                        popUpTo(RadarRoutes.ONBOARDING) { inclusive = true }
+                      }
+                    }
+                  )
+                }
+
+                composable(RadarRoutes.HOME) {
+                  HomeScreen(
+                    uiState = uiState,
+                    onStartScan = { viewModel.startFullScan(silent = false) },
+                    onRefreshSdrList = { viewModel.refreshSdrList(showToast = true) },
+                    onSelectContinent = viewModel::setContinentFilter,
+                    onSelectSortMode = viewModel::setSortMode,
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    onPopClick = { popId ->
+                      navController.navigate(RadarRoutes.detail(popId))
+                    },
+                    onOpenSettings = {
+                      navController.navigate(RadarRoutes.SETTINGS) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                          saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                      }
+                    }
+                  )
+                }
+
+                composable(RadarRoutes.MAP) {
+                  WorldMapScreen(
+                    uiState = uiState,
+                    onSelectOrigin = viewModel::setOriginPop,
+                    onRetestPop = viewModel::retestPop,
+                    onOpenDetail = { popId ->
+                      navController.navigate(RadarRoutes.detail(popId))
+                    }
+                  )
+                }
+
+                composable(RadarRoutes.SETTINGS) {
+                  SettingsScreen(
+                    uiState = uiState,
+                    onSelectLanguage = viewModel::setLanguage,
+                    onSelectTheme = viewModel::setThemeMode,
+                    onTogglePersianDigits = viewModel::setUsePersianDigits,
+                    onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
+                    onSelectRefreshInterval = viewModel::setAutoRefreshInterval,
+                    onRefreshSdrList = { viewModel.refreshSdrList(showToast = true) },
+                    onClearCache = viewModel::clearHistoryAndCache
+                  )
+                }
+
+                composable(
+                  route = RadarRoutes.DETAIL_PATTERN,
+                  arguments = listOf(navArgument("popId") { type = NavType.StringType })
+                ) { backStackEntry ->
+                  val popId = backStackEntry.arguments?.getString("popId") ?: ""
+                  val item = uiState.allPops.firstOrNull { it.pop.id == popId }
+                  if (item != null) {
+                    val historyFlow = remember(popId) {
+                      viewModel.observePopHistory(popId)
+                    }
+                    ServerDetailScreen(
+                      popWithPing = item,
+                      historyFlow = historyFlow,
+                      usePersianDigits = uiState.preferences.usePersianDigits,
+                      onBack = { navController.popBackStack() },
+                      onRetest = { viewModel.retestPop(popId) },
+                      onShowCopiedToast = { endpoint ->
+                        scope.launch {
+                          snackbarHostState.showSnackbar(
+                            localizedContext.getString(R.string.detail_copied_toast, endpoint)
+                          )
+                        }
+                      }
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

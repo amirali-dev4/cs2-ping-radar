@@ -1,0 +1,495 @@
+package com.example.shared
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.core.model.PingStatus
+import com.example.core.util.NumberFormatter
+import com.example.ui.theme.LocalRadarColors
+import com.example.ui.theme.numericDisplayFont
+import com.example.ui.theme.pingStatusColor
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private data class StarParticle(
+  val xFraction: Float,
+  val yFraction: Float,
+  val radiusDp: Float,
+  val speedMultiplier: Float,
+  val isCyan: Boolean
+)
+
+/**
+ * Full-screen cyberpunk gradient canvas with subtle animated floating neon particles.
+ */
+@Composable
+fun CyberBackground(
+  modifier: Modifier = Modifier,
+  showParticles: Boolean = true,
+  content: @Composable BoxScope.() -> Unit
+) {
+  val colors = LocalRadarColors.current
+  val particles = remember {
+    listOf(
+      StarParticle(0.12f, 0.14f, 1.8f, 0.7f, true),
+      StarParticle(0.84f, 0.09f, 2.2f, 1.1f, false),
+      StarParticle(0.28f, 0.36f, 1.4f, 0.9f, false),
+      StarParticle(0.71f, 0.27f, 1.9f, 0.6f, true),
+      StarParticle(0.91f, 0.48f, 1.6f, 1.2f, true),
+      StarParticle(0.17f, 0.62f, 2.1f, 0.8f, false),
+      StarParticle(0.56f, 0.73f, 1.5f, 1.0f, true),
+      StarParticle(0.41f, 0.19f, 1.3f, 0.5f, true),
+      StarParticle(0.79f, 0.83f, 2.0f, 0.9f, false),
+      StarParticle(0.08f, 0.88f, 1.7f, 0.75f, true),
+      StarParticle(0.64f, 0.52f, 1.3f, 1.15f, false),
+      StarParticle(0.33f, 0.91f, 1.6f, 0.65f, true)
+    )
+  }
+
+  val infiniteTransition = rememberInfiniteTransition(label = "particles")
+  val phase by infiniteTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = (2 * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 9000, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "particlePhase"
+  )
+
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .background(Brush.verticalGradient(colors.bgGradient))
+  ) {
+    if (showParticles) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        val alphaBase = if (colors.isDark) 0.38f else 0.18f
+        particles.forEachIndexed { idx, p ->
+          val driftX = cos(phase * p.speedMultiplier + idx) * 14.dp.toPx()
+          val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * 18.dp.toPx()
+          val cx = (p.xFraction * size.width) + driftX
+          val cy = (p.yFraction * size.height) + driftY
+          val particleColor = if (p.isCyan) colors.accentCyan else colors.accentPurple
+          drawCircle(
+            color = particleColor.copy(alpha = alphaBase),
+            radius = p.radiusDp.dp.toPx(),
+            center = Offset(cx, cy)
+          )
+        }
+      }
+    }
+    content()
+  }
+}
+
+/**
+ * Glassmorphism card with 1dp neon gradient border, optional glow shadow, shimmer, and haptic ripple.
+ */
+@Composable
+fun GlassCard(
+  modifier: Modifier = Modifier,
+  cornerRadius: Dp = 20.dp,
+  glowColor: Color? = null,
+  enableShimmer: Boolean = false,
+  elevated: Boolean = false,
+  onClick: (() -> Unit)? = null,
+  clickContentDescription: String? = null,
+  content: @Composable BoxScope.() -> Unit
+) {
+  val colors = LocalRadarColors.current
+  val haptics = LocalHapticFeedback.current
+  val shape = RoundedCornerShape(cornerRadius)
+
+  val shimmerTransition = rememberInfiniteTransition(label = "cardShimmer")
+  val shimmerOffset by shimmerTransition.animateFloat(
+    initialValue = -0.5f,
+    targetValue = 1.5f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "shimmerOffset"
+  )
+
+  val glowModifier = if (glowColor != null) {
+    Modifier.drawBehind {
+      val radiusPx = cornerRadius.toPx()
+      drawRoundRect(
+        color = glowColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+        topLeft = Offset(-3.dp.toPx(), 2.dp.toPx()),
+        size = androidx.compose.ui.geometry.Size(
+          size.width + 6.dp.toPx(),
+          size.height + 6.dp.toPx()
+        ),
+        cornerRadius = CornerRadius(radiusPx + 4.dp.toPx(), radiusPx + 4.dp.toPx())
+      )
+    }
+  } else {
+    Modifier
+  }
+
+  val clickModifier = if (onClick != null) {
+    Modifier.clickable(
+      interactionSource = remember { MutableInteractionSource() },
+      indication = ripple(color = colors.accentCyan),
+      role = Role.Button,
+      onClick = {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+      }
+    )
+  } else {
+    Modifier
+  }
+
+  val semanticsModifier = if (clickContentDescription != null) {
+    Modifier.semantics { contentDescription = clickContentDescription }
+  } else {
+    Modifier
+  }
+
+  val shimmerModifier = if (enableShimmer) {
+    Modifier.drawWithContent {
+      drawContent()
+      val xStart = size.width * shimmerOffset
+      drawRect(
+        brush = Brush.linearGradient(
+          colors = listOf(
+            Color.Transparent,
+            colors.accentCyan.copy(alpha = if (colors.isDark) 0.14f else 0.22f),
+            Color.Transparent
+          ),
+          start = Offset(xStart - size.width * 0.35f, 0f),
+          end = Offset(xStart + size.width * 0.35f, size.height)
+        )
+      )
+    }
+  } else {
+    Modifier
+  }
+
+  Box(
+    modifier = modifier
+      .then(glowModifier)
+      .clip(shape)
+      .background(if (elevated) colors.glassSurfaceElevated else colors.glassSurface)
+      .border(
+        width = 1.dp,
+        brush = Brush.linearGradient(listOf(colors.glassBorderStart, colors.glassBorderEnd)),
+        shape = shape
+      )
+      .then(clickModifier)
+      .then(semanticsModifier)
+      .then(shimmerModifier),
+    content = content
+  )
+}
+
+/**
+ * Animated counter displaying ping ms in display typography with subtle neon glow.
+ */
+@Composable
+fun AnimatedPingDisplay(
+  pingMs: Int?,
+  status: PingStatus,
+  usePersianDigits: Boolean,
+  modifier: Modifier = Modifier,
+  fontSize: TextUnit = 26.sp,
+  showUnit: Boolean = true
+) {
+  val colors = LocalRadarColors.current
+  val targetValue = pingMs ?: 0
+  val animatedPing by animateIntAsState(
+    targetValue = targetValue,
+    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+    label = "pingCounter"
+  )
+  val statusColor = pingStatusColor(status, colors.isDark)
+  val displayFont = numericDisplayFont(usePersianDigits)
+
+  val text = when {
+    status == PingStatus.PROBING -> "…"
+    status == PingStatus.UNTESTED -> stringResource(R.string.ping_untested)
+    pingMs == null -> stringResource(R.string.ping_timeout)
+    else -> NumberFormatter.formatInt(animatedPing, usePersianDigits)
+  }
+
+  Row(
+    modifier = modifier,
+    verticalAlignment = Alignment.Bottom
+  ) {
+    Text(
+      text = text,
+      color = statusColor,
+      fontFamily = displayFont,
+      fontWeight = FontWeight.Bold,
+      fontSize = fontSize
+    )
+    if (showUnit && pingMs != null && status != PingStatus.PROBING && status != PingStatus.UNTESTED) {
+      Spacer(modifier = Modifier.width(3.dp))
+      Text(
+        text = stringResource(R.string.unit_ms),
+        color = statusColor.copy(alpha = 0.85f),
+        style = MaterialTheme.typography.labelSmall,
+        modifier = Modifier.padding(bottom = 3.dp)
+      )
+    }
+  }
+}
+
+@Composable
+fun PingStatusChip(
+  status: PingStatus,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val chipColor = pingStatusColor(status, colors.isDark)
+  val labelRes = when (status) {
+    PingStatus.OPTIMAL -> R.string.status_optimal
+    PingStatus.GOOD -> R.string.status_good
+    PingStatus.FAIR -> R.string.status_fair
+    PingStatus.HIGH -> R.string.status_high
+    PingStatus.OFFLINE -> R.string.status_offline
+    PingStatus.PROBING -> R.string.status_probing
+    PingStatus.UNTESTED -> R.string.ping_untested
+  }
+
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(50))
+      .background(chipColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+      .border(1.dp, chipColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+      .padding(horizontal = 10.dp, vertical = 4.dp),
+    contentAlignment = Alignment.Center
+  ) {
+    Text(
+      text = stringResource(labelRes),
+      color = chipColor,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1
+    )
+  }
+}
+
+/**
+ * Glass shimmer skeleton row shown while initial server list or probe is loading.
+ */
+@Composable
+fun GlassSkeletonRow(modifier: Modifier = Modifier) {
+  val colors = LocalRadarColors.current
+  val transition = rememberInfiniteTransition(label = "skeleton")
+  val pulse by transition.animateFloat(
+    initialValue = 0.25f,
+    targetValue = 0.65f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+      repeatMode = RepeatMode.Reverse
+    ),
+    label = "skeletonPulse"
+  )
+
+  GlassCard(modifier = modifier.fillMaxWidth()) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(16.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Box(
+        modifier = Modifier
+          .size(38.dp)
+          .clip(CircleShape)
+          .background(colors.accentCyan.copy(alpha = pulse * 0.3f))
+      )
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(0.55f)
+            .height(14.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.textSecondary.copy(alpha = pulse * 0.35f))
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(0.8f)
+            .height(8.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(colors.accentPurple.copy(alpha = pulse * 0.28f))
+        )
+      }
+      Spacer(modifier = Modifier.width(12.dp))
+      Box(
+        modifier = Modifier
+          .width(56.dp)
+          .height(26.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(colors.accentCyan.copy(alpha = pulse * 0.25f))
+      )
+    }
+  }
+}
+
+/**
+ * Animated neon radar crosshair emblem used in Splash and TopBar.
+ */
+@Composable
+fun RadarLogoEmblem(
+  size: Dp = 40.dp,
+  animated: Boolean = true,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val transition = rememberInfiniteTransition(label = "radarEmblem")
+  val sweepAngle by transition.animateFloat(
+    initialValue = 0f,
+    targetValue = 360f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 3200, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "radarSweep"
+  )
+
+  val logoDesc = stringResource(R.string.cd_radar_logo)
+  Canvas(
+    modifier = modifier
+      .size(size)
+      .semantics { contentDescription = logoDesc }
+  ) {
+    val radius = this.size.minDimension / 2f
+    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+
+    drawCircle(
+      color = colors.accentPurple.copy(alpha = 0.22f),
+      radius = radius
+    )
+    drawCircle(
+      color = colors.accentCyan,
+      radius = radius * 0.88f,
+      style = Stroke(width = 2.dp.toPx())
+    )
+    drawCircle(
+      color = colors.accentPurple.copy(alpha = 0.7f),
+      radius = radius * 0.54f,
+      style = Stroke(width = 1.5.dp.toPx())
+    )
+
+    // Crosshair lines
+    drawLine(
+      color = colors.accentCyan.copy(alpha = 0.7f),
+      start = Offset(center.x - radius * 0.9f, center.y),
+      end = Offset(center.x + radius * 0.9f, center.y),
+      strokeWidth = 1.2.dp.toPx()
+    )
+    drawLine(
+      color = colors.accentCyan.copy(alpha = 0.7f),
+      start = Offset(center.x, center.y - radius * 0.9f),
+      end = Offset(center.x, center.y + radius * 0.9f),
+      strokeWidth = 1.2.dp.toPx()
+    )
+
+    if (animated) {
+      rotate(degrees = sweepAngle, pivot = center) {
+        val wedgePath = Path().apply {
+          moveTo(center.x, center.y)
+          lineTo(center.x + radius * 0.85f, center.y)
+          arcTo(
+            rect = androidx.compose.ui.geometry.Rect(
+              center.x - radius * 0.85f,
+              center.y - radius * 0.85f,
+              center.x + radius * 0.85f,
+              center.y + radius * 0.85f
+            ),
+            startAngleDegrees = 0f,
+            sweepAngleDegrees = -50f,
+            forceMoveTo = false
+          )
+          close()
+        }
+        drawPath(
+          path = wedgePath,
+          brush = Brush.radialGradient(
+            colors = listOf(
+              colors.accentCyan.copy(alpha = 0.45f),
+              colors.accentCyan.copy(alpha = 0.05f)
+            ),
+            center = center,
+            radius = radius * 0.85f
+          )
+        )
+        drawLine(
+          color = colors.accentGreen,
+          start = center,
+          end = Offset(center.x + radius * 0.85f, center.y),
+          strokeWidth = 2.dp.toPx(),
+          cap = StrokeCap.Round
+        )
+      }
+    }
+
+    drawCircle(
+      color = colors.accentCyan,
+      radius = radius * 0.14f,
+      center = center
+    )
+  }
+}

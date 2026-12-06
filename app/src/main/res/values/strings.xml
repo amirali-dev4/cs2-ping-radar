@@ -1,0 +1,141 @@
+<resources>
+    <string name="app_name">CS2 Ping Radar</string>
+    <string name="app_tagline">Official Valve SDR Latency Radar</string>
+
+    <!-- Navigation -->
+    <string name="nav_radar">Radar</string>
+    <string name="nav_map">Map</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Splash & Onboarding -->
+    <string name="splash_initializing">Syncing Valve SDR network nodes…</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_get_started">Launch Radar</string>
+    <string name="onboarding_title_1">Official Valve SDR Radar</string>
+    <string name="onboarding_desc_1">These are Valve\'s official routing servers for CS2. Your ping to these relays determines your actual in-game latency.</string>
+    <string name="onboarding_title_2">Precision UDP Relay Probing</string>
+    <string name="onboarding_desc_2">Measure real UDP round-trip latency directly to Steam Datagram Relay POPs with 3-sample averaging, jitter, and packet loss.</string>
+    <string name="onboarding_title_3">Live SDR Map &amp; 24h Telemetry</string>
+    <string name="onboarding_desc_3">Visualize routing arcs to global Valve POPs on a neon world map and track 24-hour stability charts.</string>
+
+    <!-- Home -->
+    <string name="home_sdr_info_banner">These are Valve\'s official routing servers for CS2. Your ping to these relays determines your actual in-game latency.</string>
+    <string name="home_best_pop_badge">BEST SDR POP FOR YOU</string>
+    <string name="home_best_pop_empty_title">Ready to Scan Valve SDR POPs</string>
+    <string name="home_best_pop_empty_subtitle">Tap Start Ping Test to probe live UDP latency to official CS2 routing relays.</string>
+    <string name="home_start_ping_test">Start Ping Test</string>
+    <string name="home_scanning">Probing %1$s…</string>
+    <string name="home_last_scan">Last scan: %1$s</string>
+    <string name="home_pops_count">%1$s SDR POPs</string>
+    <string name="home_sort_label">Sort</string>
+    <string name="home_sort_lowest_ping">Lowest Ping</string>
+    <string name="home_sort_alphabetical">Alphabetical</string>
+    <string name="home_sort_continent">Region</string>
+    <string name="home_search_hint">Search POP / Region or code…</string>
+    <string name="home_no_pops_match">No SDR POPs match your current filter.</string>
+    <string name="home_empty_sdr_cache">Valve SDR POP list not loaded yet.</string>
+    <string name="home_fetch_sdr_now">Fetch Valve SDR List</string>
+    <string name="home_clear_filters">Clear Filters</string>
+
+    <!-- Regions / Continents -->
+    <string name="continent_all">All</string>
+    <string name="continent_middle_east">Middle East</string>
+    <string name="continent_europe">Europe</string>
+    <string name="continent_north_america">North America</string>
+    <string name="continent_asia">Asia</string>
+    <string name="continent_south_america">South America</string>
+    <string name="continent_oceania">Oceania</string>
+    <string name="continent_africa">Africa</string>
+
+    <!-- Status & Units -->
+    <string name="unit_ms">ms</string>
+    <string name="unit_percent">%</string>
+    <string name="ping_untested">--</string>
+    <string name="ping_timeout">Timeout</string>
+    <string name="status_optimal">Optimal</string>
+    <string name="status_good">Good</string>
+    <string name="status_fair">Fair</string>
+    <string name="status_high">High</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_probing">Probing…</string>
+
+    <!-- Map View -->
+    <string name="map_title">Valve SDR Global Map</string>
+    <string name="map_subtitle">Tap any POP node to inspect routing &amp; UDP latency</string>
+    <string name="map_origin_label">Origin: %1$s</string>
+    <string name="map_select_origin">Set Your Region</string>
+    <string name="map_view_details">View Details</string>
+    <string name="map_retest">Re-test</string>
+    <string name="map_legend_optimal">0–40ms</string>
+    <string name="map_legend_good">41–80ms</string>
+    <string name="map_legend_fair">81–120ms</string>
+    <string name="map_legend_high">120ms+</string>
+
+    <!-- POP Detail -->
+    <string name="detail_title">POP Telemetry</string>
+    <string name="detail_valve_sdr_title">Valve SDR - %1$s</string>
+    <string name="detail_tested_relay">Tested Relay (IP:Port)</string>
+    <string name="detail_pop_code">POP Code</string>
+    <string name="detail_pop_region">POP / Region</string>
+    <string name="detail_relay_count">Available Relays</string>
+    <string name="detail_protocol">Probe Protocol</string>
+    <string name="detail_protocol_udp_value">UDP (DatagramSocket)</string>
+    <string name="detail_chart_title">24-Hour Ping History</string>
+    <string name="detail_chart_empty">Run a few tests to populate the 24h ping curve.</string>
+    <string name="detail_chart_min">Min</string>
+    <string name="detail_chart_avg">Avg</string>
+    <string name="detail_chart_max">Max</string>
+    <string name="detail_stability_title">Connection Stability</string>
+    <string name="detail_stability_score">Stability Score</string>
+    <string name="detail_jitter">Jitter</string>
+    <string name="detail_packet_loss">Packet Loss</string>
+    <string name="detail_retest">Re-test POP</string>
+    <string name="detail_copy_ip">Copy IP:Port</string>
+    <string name="detail_copied_toast">Copied %1$s to clipboard</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_appearance">Language &amp; Appearance</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_en">English (LTR)</string>
+    <string name="settings_language_fa">فارسی (RTL)</string>
+    <string name="settings_theme">Theme Mode</string>
+    <string name="settings_theme_dark">Cyberpunk Dark</string>
+    <string name="settings_theme_light">Neon Light</string>
+    <string name="settings_persian_digits">Persian Numerals (۰-۹)</string>
+    <string name="settings_persian_digits_desc">Display ping and metrics using Persian digits</string>
+
+    <string name="settings_section_radar">Radar &amp; UDP Probe Engine</string>
+    <string name="settings_auto_refresh">Auto-Refresh Scan</string>
+    <string name="settings_auto_refresh_desc">Periodically re-probe all Valve SDR POPs via UDP</string>
+    <string name="settings_refresh_interval">Refresh Interval</string>
+    <string name="settings_interval_seconds">%1$s sec</string>
+
+    <string name="settings_section_sdr">Valve SDR Network</string>
+    <string name="settings_sdr_description">These are Valve\'s official routing servers for CS2. Your ping to these relays determines your actual in-game latency.</string>
+    <string name="settings_sdr_cached_count">Cached SDR POPs: %1$s</string>
+    <string name="settings_refresh_sdr_list">Refresh SDR List</string>
+    <string name="settings_refreshing_sdr">Fetching Valve SDR Config…</string>
+    <string name="settings_clear_cache">Clear 24h Ping History</string>
+    <string name="settings_cache_cleared">Ping cache and 24h history cleared</string>
+
+    <!-- Errors & Toasts -->
+    <string name="error_no_internet">No network connection detected. Showing cached results.</string>
+    <string name="error_sdr_fetch_failed">Failed to fetch Valve SDR list. Check connection and try again.</string>
+    <string name="sdr_refreshed_toast">Updated %1$s official Valve SDR POPs</string>
+    <string name="error_probe_failed">No UDP reply from %1$s (%2$s)</string>
+    <string name="scan_completed_toast">Scan complete — best POP: %1$s (%2$s ms)</string>
+    <string name="scan_completed_none_toast">Scan finished — no reachable SDR relays responded</string>
+
+    <!-- Accessibility Content Descriptions -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_radar_logo">CS2 Ping Radar logo</string>
+    <string name="cd_search">Toggle search</string>
+    <string name="cd_clear_search">Clear search text</string>
+    <string name="cd_pop_row">SDR POP %1$s, %2$s, ping %3$s</string>
+    <string name="cd_map_pin">Map marker for POP %1$s</string>
+    <string name="cd_copy_ip">Copy relay IP and port</string>
+    <string name="cd_retest_pop">Re-test POP latency</string>
+</resources>
