@@ -62,15 +62,28 @@
 
     <!-- Map View -->
     <string name="map_title">نقشه جهانی Valve SDR</string>
-    <string name="map_subtitle">برای مشاهده مسیر و پینگ UDP روی هر گره POP ضربه بزنید</string>
+    <string name="map_subtitle">طرح Equal Earth • برای جزئیات روی پین یا خوشه ضربه بزنید</string>
     <string name="map_origin_label">مبدا: %1$s</string>
-    <string name="map_select_origin">تعیین منطقه شما</string>
+    <string name="map_select_origin">تنظیم مبدا نقشه</string>
     <string name="map_view_details">مشاهده جزئیات</string>
     <string name="map_retest">تست مجدد</string>
+    <string name="map_legend_success">موفق</string>
+    <string name="map_legend_high">پینگ بالا</string>
+    <string name="map_legend_timeout">عدم پاسخ</string>
     <string name="map_legend_optimal">۰–۴۰ms</string>
     <string name="map_legend_good">۴۱–۸۰ms</string>
     <string name="map_legend_fair">۸۱–۱۲۰ms</string>
-    <string name="map_legend_high">۱۲۰ms+</string>
+    <string name="map_legend_high_legacy">۱۲۰ms+</string>
+    <string name="map_cluster_hint">%1$s گره</string>
+
+    <!-- Map Origin Presets -->
+    <string name="origin_iran">ایران (۳۲.۰°, ۵۳.۰°)</string>
+    <string name="origin_tehran">تهران</string>
+    <string name="origin_tabriz">تبریز</string>
+    <string name="origin_isfahan">اصفهان</string>
+    <string name="origin_mashhad">مشهد</string>
+    <string name="origin_shiraz">شیراز</string>
+    <string name="origin_custom">مختصات دستی</string>
 
     <!-- POP Detail -->
     <string name="detail_title">تله‌متری گره SDR</string>
@@ -119,6 +132,13 @@
     <string name="settings_refreshing_sdr">در حال دریافت لیست رسمی Valve SDR…</string>
     <string name="settings_clear_cache">پاک کردن تاریخچه ۲۴ ساعته</string>
     <string name="settings_cache_cleared">حافظه پینگ و تاریخچه ۲۴ ساعته پاک شد</string>
+    <string name="settings_section_origin">مبدا جغرافیایی نقشه</string>
+    <string name="settings_origin_desc">شهر مبدا را انتخاب کنید یا مختصات طول و عرض جغرافیایی دلخواه را برای خطوط مسیر Equal Earth وارد نمایید.</string>
+    <string name="settings_origin_lat">عرض جغرافیایی (۹۰- تا ۹۰)</string>
+    <string name="settings_origin_lon">طول جغرافیایی (۱۸۰- تا ۱۸۰)</string>
+    <string name="settings_origin_save">ذخیره مختصات</string>
+    <string name="settings_origin_invalid">لطفاً عرض (۹۰-..۹۰) و طول (۱۸۰-..۱۸۰) معتبر وارد کنید</string>
+    <string name="settings_origin_saved">مبدا نقشه ذخیره شد (%1$s°, %2$s°)</string>
 
     <!-- Errors & Toasts -->
     <string name="error_no_internet">اتصال اینترنت برقرار نیست. نتایج ذخیره شده نمایش داده می‌شوند.</string>

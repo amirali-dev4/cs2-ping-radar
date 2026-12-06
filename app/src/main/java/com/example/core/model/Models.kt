@@ -176,6 +176,27 @@ data class PingHistoryPoint(
   val packetLossPercent: Int
 )
 
+enum class OriginPreset(
+  val code: String,
+  @StringRes val labelRes: Int,
+  val lat: Double,
+  val lon: Double
+) {
+  IRAN_CENTER("iran", R.string.origin_iran, 32.000, 53.000),
+  TEHRAN("tehran", R.string.origin_tehran, 35.6892, 51.3890),
+  TABRIZ("tabriz", R.string.origin_tabriz, 38.0962, 46.2738),
+  ISFAHAN("isfahan", R.string.origin_isfahan, 32.6539, 51.6660),
+  MASHHAD("mashhad", R.string.origin_mashhad, 36.2605, 59.6168),
+  SHIRAZ("shiraz", R.string.origin_shiraz, 29.5926, 52.5836),
+  CUSTOM("custom", R.string.origin_custom, 32.000, 53.000);
+
+  companion object {
+    fun fromCode(code: String?): OriginPreset {
+      return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: IRAN_CENTER
+    }
+  }
+}
+
 data class UserPreferences(
   val language: AppLanguage = AppLanguage.SYSTEM,
   val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -183,7 +204,10 @@ data class UserPreferences(
   val autoRefreshIntervalSec: Int = 60,
   val usePersianDigits: Boolean = false,
   val onboardingCompleted: Boolean = false,
-  val originPopId: String = "dxb"
+  val originPopId: String = "iran",
+  val originPreset: OriginPreset = OriginPreset.IRAN_CENTER,
+  val originLat: Double = OriginPreset.IRAN_CENTER.lat,
+  val originLon: Double = OriginPreset.IRAN_CENTER.lon
 )
 
 data class ScanProgress(

@@ -348,6 +348,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { prefsRepo.setOriginPopId(popId) }
   }
 
+  fun setOriginPreset(preset: com.example.core.model.OriginPreset) {
+    viewModelScope.launch { prefsRepo.setOriginPreset(preset) }
+  }
+
+  fun setCustomOrigin(lat: Double, lon: Double) {
+    viewModelScope.launch { prefsRepo.setCustomOrigin(lat, lon) }
+  }
+
   fun clearHistoryAndCache() {
     viewModelScope.launch {
       sdrRepo.clearPingCacheAndHistory()

@@ -328,7 +328,8 @@ fun CS2PingRadarApp(
                 composable(RadarRoutes.MAP) {
                   WorldMapScreen(
                     uiState = uiState,
-                    onSelectOrigin = viewModel::setOriginPop,
+                    onSelectOriginPreset = viewModel::setOriginPreset,
+                    onSaveCustomOrigin = viewModel::setCustomOrigin,
                     onRetestPop = viewModel::retestPop,
                     onOpenDetail = { popId ->
                       navController.navigate(RadarRoutes.detail(popId))
@@ -344,6 +345,8 @@ fun CS2PingRadarApp(
                     onTogglePersianDigits = viewModel::setUsePersianDigits,
                     onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
                     onSelectRefreshInterval = viewModel::setAutoRefreshInterval,
+                    onSelectOriginPreset = viewModel::setOriginPreset,
+                    onSaveCustomOrigin = viewModel::setCustomOrigin,
                     onRefreshSdrList = { viewModel.refreshSdrList(showToast = true) },
                     onClearCache = viewModel::clearHistoryAndCache
                   )

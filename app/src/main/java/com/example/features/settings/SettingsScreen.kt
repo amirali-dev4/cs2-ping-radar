@@ -27,10 +27,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,16 +46,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
+import com.example.core.model.OriginPreset
 import com.example.core.util.NumberFormatter
 import com.example.features.radar.RadarUiState
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
 import com.example.ui.theme.LocalRadarColors
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -57,6 +68,8 @@ fun SettingsScreen(
   onTogglePersianDigits: (Boolean) -> Unit,
   onToggleAutoRefresh: (Boolean) -> Unit,
   onSelectRefreshInterval: (Int) -> Unit,
+  onSelectOriginPreset: (OriginPreset) -> Unit,
+  onSaveCustomOrigin: (Double, Double) -> Unit,
   onRefreshSdrList: () -> Unit,
   onClearCache: () -> Unit,
   modifier: Modifier = Modifier
@@ -234,7 +247,143 @@ fun SettingsScreen(
         }
       }
 
-      // Section 3: Valve SDR Network
+      // Section 3: Map Origin Location
+      SettingsSectionTitle(stringResource(R.string.settings_section_origin))
+      GlassCard(modifier = Modifier.fillMaxWidth()) {
+        var latInput by remember { mutableStateOf(String.format(Locale.US, "%.4f", prefs.originLat)) }
+        var lonInput by remember { mutableStateOf(String.format(Locale.US, "%.4f", prefs.originLon)) }
+        var coordError by remember { mutableStateOf(false) }
+
+        LaunchedEffect(prefs.originPreset, prefs.originLat, prefs.originLon) {
+          latInput = String.format(Locale.US, "%.4f", prefs.originLat)
+          lonInput = String.format(Locale.US, "%.4f", prefs.originLon)
+          coordError = false
+        }
+
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+          Text(
+            text = stringResource(R.string.settings_origin_desc),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+          )
+
+          OriginPreset.entries.chunked(2).forEach { rowPresets ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              rowPresets.forEach { preset ->
+                OptionChip(
+                  label = stringResource(preset.labelRes),
+                  selected = prefs.originPreset == preset,
+                  onClick = {
+                    coordError = false
+                    onSelectOriginPreset(preset)
+                  },
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("origin_preset_${preset.code}")
+                )
+              }
+              if (rowPresets.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
+            }
+          }
+
+          if (prefs.originPreset == OriginPreset.CUSTOM) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              OutlinedTextField(
+                value = latInput,
+                onValueChange = {
+                  latInput = it
+                  coordError = false
+                },
+                label = { Text(stringResource(R.string.settings_origin_lat)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                isError = coordError,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                  focusedBorderColor = colors.accentCyan,
+                  unfocusedBorderColor = colors.glassBorderStart,
+                  focusedTextColor = colors.textPrimary,
+                  unfocusedTextColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("origin_lat_input")
+              )
+              OutlinedTextField(
+                value = lonInput,
+                onValueChange = {
+                  lonInput = it
+                  coordError = false
+                },
+                label = { Text(stringResource(R.string.settings_origin_lon)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                isError = coordError,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                  focusedBorderColor = colors.accentCyan,
+                  unfocusedBorderColor = colors.glassBorderStart,
+                  focusedTextColor = colors.textPrimary,
+                  unfocusedTextColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("origin_lon_input")
+              )
+            }
+
+            if (coordError) {
+              Text(
+                text = stringResource(R.string.settings_origin_invalid),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accentRed
+              )
+            }
+
+            Button(
+              onClick = {
+                val parsedLat = latInput.trim().replace(',', '.').toDoubleOrNull()
+                val parsedLon = lonInput.trim().replace(',', '.').toDoubleOrNull()
+                if (parsedLat != null && parsedLon != null &&
+                  parsedLat in -90.0..90.0 && parsedLon in -180.0..180.0
+                ) {
+                  coordError = false
+                  onSaveCustomOrigin(parsedLat, parsedLon)
+                } else {
+                  coordError = true
+                }
+              },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("origin_save_button"),
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = colors.accentPurple,
+                contentColor = Color.White
+              )
+            ) {
+              Text(
+                text = stringResource(R.string.settings_origin_save),
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+        }
+      }
+
+      // Section 4: Valve SDR Network
       SettingsSectionTitle(stringResource(R.string.settings_section_sdr))
       GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(

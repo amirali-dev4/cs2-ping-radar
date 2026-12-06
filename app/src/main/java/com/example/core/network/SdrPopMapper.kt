@@ -140,8 +140,13 @@ object SdrPopMapper {
 
         val desc = rawDesc.ifBlank { cleanKey.uppercase() }
         val meta = POP_CATALOG[cleanKey] ?: inferMetaFromDesc(cleanKey, desc)
-        val lat = rawGeoLat?.takeIf { it in -90.0..90.0 } ?: meta.lat
-        val lon = rawGeoLon?.takeIf { it in -180.0..180.0 } ?: meta.lon
+        val candidateLat = rawGeoLat?.takeIf { it in -90.0..90.0 } ?: meta.lat
+        val candidateLon = rawGeoLon?.takeIf { it in -180.0..180.0 } ?: meta.lon
+        val (lat, lon) = com.example.features.map.PopCoordinateQuality.resolveCoordinates(
+          popId = cleanKey,
+          rawLat = candidateLat,
+          rawLon = candidateLon
+        )
 
         val isChinaPartnerOnly = isPartnerOnlyPop(cleanKey, desc, partnersMask)
         val pop = SdrPop(
@@ -322,8 +327,13 @@ object SdrPopMapper {
 
       val desc = rawDesc.ifBlank { cleanKey.uppercase() }
       val meta = POP_CATALOG[cleanKey] ?: inferMetaFromDesc(cleanKey, desc)
-      val lon = dto.geo?.getOrNull(0)?.takeIf { it in -180.0..180.0 } ?: meta.lon
-      val lat = dto.geo?.getOrNull(1)?.takeIf { it in -90.0..90.0 } ?: meta.lat
+      val candidateLon = dto.geo?.getOrNull(0)?.takeIf { it in -180.0..180.0 } ?: meta.lon
+      val candidateLat = dto.geo?.getOrNull(1)?.takeIf { it in -90.0..90.0 } ?: meta.lat
+      val (lat, lon) = com.example.features.map.PopCoordinateQuality.resolveCoordinates(
+        popId = cleanKey,
+        rawLat = candidateLat,
+        rawLon = candidateLon
+      )
 
       val pop = SdrPop(
         id = cleanKey,
@@ -393,7 +403,9 @@ object SdrPopMapper {
   private val POP_CATALOG: Map<String, PopGeoMeta> = mapOf(
     "dxb" to PopGeoMeta("UAE", "دبی", "امارات", Continent.MIDDLE_EAST, "🇦🇪", 25.2048, 55.2708),
     "fra" to PopGeoMeta("Germany", "فرانکفورت", "آلمان", Continent.EUROPE, "🇩🇪", 50.1109, 8.6821),
+    "dfra" to PopGeoMeta("Germany", "فرانکفورت (DFRA)", "آلمان", Continent.EUROPE, "🇩🇪", 50.1109, 8.6821),
     "lhr" to PopGeoMeta("UK", "لندن", "بریتانیا", Continent.EUROPE, "🇬🇧", 51.5074, -0.1278),
+    "dlhr" to PopGeoMeta("UK", "لندن (DLHR)", "بریتانیا", Continent.EUROPE, "🇬🇧", 51.5074, -0.1278),
     "ams" to PopGeoMeta("Netherlands", "آمستردام", "هلند", Continent.EUROPE, "🇳🇱", 52.3676, 4.9041),
     "par" to PopGeoMeta("France", "پاریس", "فرانسه", Continent.EUROPE, "🇫🇷", 48.8566, 2.3522),
     "waw" to PopGeoMeta("Poland", "ورشو", "لهستان", Continent.EUROPE, "🇵🇱", 52.2297, 21.0122),
@@ -401,6 +413,7 @@ object SdrPopMapper {
     "sto2" to PopGeoMeta("Sweden", "استکهلم (بروما)", "سوئد", Continent.EUROPE, "🇸🇪", 59.3544, 17.9417),
     "hel" to PopGeoMeta("Finland", "هلسینکی", "فنلاند", Continent.EUROPE, "🇫🇮", 60.1699, 24.9384),
     "vie" to PopGeoMeta("Austria", "وین", "اتریش", Continent.EUROPE, "🇦🇹", 48.2082, 16.3738),
+    "dvie" to PopGeoMeta("Austria", "وین (DVIE)", "اتریش", Continent.EUROPE, "🇦🇹", 48.2082, 16.3738),
     "mad" to PopGeoMeta("Spain", "مادرید", "اسپانیا", Continent.EUROPE, "🇪🇸", 40.4168, -3.7038),
     "lux" to PopGeoMeta("Luxembourg", "لوکزامبورگ", "لوکزامبورگ", Continent.EUROPE, "🇱🇺", 49.6116, 6.1319),
     "iad" to PopGeoMeta("USA", "اشبرن", "آمریکا", Continent.NORTH_AMERICA, "🇺🇸", 39.0438, -77.4874),

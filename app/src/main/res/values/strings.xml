@@ -62,15 +62,28 @@
 
     <!-- Map View -->
     <string name="map_title">Valve SDR Global Map</string>
-    <string name="map_subtitle">Tap any POP node to inspect routing &amp; UDP latency</string>
+    <string name="map_subtitle">Equal Earth projection • Tap a pin or cluster to inspect</string>
     <string name="map_origin_label">Origin: %1$s</string>
-    <string name="map_select_origin">Set Your Region</string>
+    <string name="map_select_origin">Set Map Origin</string>
     <string name="map_view_details">View Details</string>
     <string name="map_retest">Re-test</string>
+    <string name="map_legend_success">Success</string>
+    <string name="map_legend_high">High Ping</string>
+    <string name="map_legend_timeout">Timeout</string>
     <string name="map_legend_optimal">0–40ms</string>
     <string name="map_legend_good">41–80ms</string>
     <string name="map_legend_fair">81–120ms</string>
-    <string name="map_legend_high">120ms+</string>
+    <string name="map_legend_high_legacy">120ms+</string>
+    <string name="map_cluster_hint">%1$s POPs</string>
+
+    <!-- Map Origin Presets -->
+    <string name="origin_iran">Iran (32.0°, 53.0°)</string>
+    <string name="origin_tehran">Tehran</string>
+    <string name="origin_tabriz">Tabriz</string>
+    <string name="origin_isfahan">Isfahan</string>
+    <string name="origin_mashhad">Mashhad</string>
+    <string name="origin_shiraz">Shiraz</string>
+    <string name="origin_custom">Manual Coordinates</string>
 
     <!-- POP Detail -->
     <string name="detail_title">POP Telemetry</string>
@@ -119,6 +132,13 @@
     <string name="settings_refreshing_sdr">Fetching Valve SDR Config…</string>
     <string name="settings_clear_cache">Clear 24h Ping History</string>
     <string name="settings_cache_cleared">Ping cache and 24h history cleared</string>
+    <string name="settings_section_origin">Map Origin Location</string>
+    <string name="settings_origin_desc">Choose your reference city or enter custom latitude and longitude for Equal Earth routing arcs.</string>
+    <string name="settings_origin_lat">Latitude (-90 to 90)</string>
+    <string name="settings_origin_lon">Longitude (-180 to 180)</string>
+    <string name="settings_origin_save">Save Coordinates</string>
+    <string name="settings_origin_invalid">Enter valid latitude (-90..90) and longitude (-180..180)</string>
+    <string name="settings_origin_saved">Map origin saved (%1$s°, %2$s°)</string>
 
     <!-- Errors & Toasts -->
     <string name="error_no_internet">No network connection detected. Showing cached results.</string>

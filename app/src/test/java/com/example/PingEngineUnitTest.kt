@@ -1,9 +1,13 @@
 package com.example
 
+import androidx.compose.ui.geometry.Offset
 import com.example.core.model.Continent
+import com.example.core.model.OriginPreset
 import com.example.core.model.PingStatus
 import com.example.core.model.SdrPop
+import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SdrRelay
+import com.example.core.model.UserPreferences
 import com.example.core.network.PingEngine
 import com.example.core.network.RealUdpProber
 import com.example.core.network.ScanEvent
@@ -12,6 +16,10 @@ import com.example.core.network.SdrNetworkModule
 import com.example.core.network.SdrPopMapper
 import com.example.core.network.UdpProber
 import com.example.core.util.NumberFormatter
+import com.example.features.map.EqualEarthProjection
+import com.example.features.map.MapPopNode
+import com.example.features.map.MapViewModel
+import com.example.features.map.PopCoordinateQuality
 import com.example.features.map.WorldAtlasData
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -333,5 +341,108 @@ class PingEngineUnitTest {
     assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 80..92)
     assertTrue("Expected significant drop for 25ms jitter, got $highJitter", highJitter <= 55)
     assertTrue("Expected significant drop for 33% packet loss, got $withLoss", withLoss <= 50)
+  }
+
+  @Test
+  fun `EqualEarthProjection projects origin symmetry and valid normalized bounds`() {
+    val (rx0, ry0) = EqualEarthProjection.projectRaw(0.0, 0.0)
+    assertEquals(0.0, rx0, 1e-9)
+    assertEquals(0.0, ry0, 1e-9)
+
+    val (nx0, ny0) = EqualEarthProjection.projectNormalized(0.0, 0.0)
+    assertEquals(0.5f, nx0, 1e-4f)
+    assertEquals(0.5f, ny0, 1e-4f)
+
+    // Antisymmetry check
+    val (nxPos, nyPos) = EqualEarthProjection.projectRaw(32.0, 53.0)
+    val (nxNeg, nyNeg) = EqualEarthProjection.projectRaw(-32.0, -53.0)
+    assertEquals(nxPos, -nxNeg, 1e-9)
+    assertEquals(nyPos, -nyNeg, 1e-9)
+
+    // Extreme poles and antimeridian stay inside [0, 1]
+    listOf(-90.0 to -180.0, 90.0 to 180.0, 32.0 to 53.0, -33.86 to 151.2).forEach { (lat, lon) ->
+      val (nx, ny) = EqualEarthProjection.projectNormalized(lat, lon)
+      assertTrue(nx in 0f..1f)
+      assertTrue(ny in 0f..1f)
+    }
+  }
+
+  @Test
+  fun `PopCoordinateQuality fixes DFRA DVIE DLHR and hides DSTO`() {
+    val brokenDfra = SdrPopWithPing(samplePop("dfra").copy(lat = 0.0, lon = 0.0))
+    val brokenDvie = SdrPopWithPing(samplePop("dvie").copy(lat = -10.0, lon = 170.0))
+    val brokenDlhr = SdrPopWithPing(samplePop("dlhr").copy(lat = 0.0, lon = 0.0))
+    val hiddenDsto = SdrPopWithPing(samplePop("dsto").copy(lat = 59.3, lon = 18.0))
+
+    val sanitized = PopCoordinateQuality.applyToMapPops(
+      listOf(brokenDfra, brokenDvie, brokenDlhr, hiddenDsto)
+    )
+
+    assertEquals(3, sanitized.size)
+    assertFalse(sanitized.any { it.pop.id == "dsto" })
+
+    val dfra = sanitized.first { it.pop.id == "dfra" }.pop
+    val dvie = sanitized.first { it.pop.id == "dvie" }.pop
+    val dlhr = sanitized.first { it.pop.id == "dlhr" }.pop
+
+    assertEquals(50.1109, dfra.lat, 0.001)
+    assertEquals(8.6821, dfra.lon, 0.001)
+    assertEquals(48.2082, dvie.lat, 0.001)
+    assertEquals(16.3738, dvie.lon, 0.001)
+    assertEquals(51.5074, dlhr.lat, 0.001)
+    assertEquals(-0.1278, dlhr.lon, 0.001)
+  }
+
+  @Test
+  fun `MapViewModel clusters nearby POPs at 1x zoom and separates when zoomed in`() {
+    val fra = samplePop("fra").copy(lat = 50.1109, lon = 8.6821)
+    val lux = samplePop("lux").copy(lat = 49.6116, lon = 6.1319)
+    val nodes = listOf(fra, lux).map { pop ->
+      val (nx, ny) = EqualEarthProjection.projectNormalized(pop.lat, pop.lon)
+      MapPopNode(SdrPopWithPing(pop), nx, ny)
+    }
+
+    val zoomedOutClusters = MapViewModel.clusterNodes(
+      nodes = nodes,
+      width = 1000f,
+      height = 500f,
+      zoom = 1.0f,
+      pan = Offset.Zero,
+      baseClusterRadiusPx = 40f,
+      selectedPopId = null
+    )
+    assertEquals(1, zoomedOutClusters.size)
+    assertEquals(2, zoomedOutClusters.first().members.size)
+
+    val zoomedInClusters = MapViewModel.clusterNodes(
+      nodes = nodes,
+      width = 1000f,
+      height = 500f,
+      zoom = 2.8f,
+      pan = Offset.Zero,
+      baseClusterRadiusPx = 40f,
+      selectedPopId = null
+    )
+    assertEquals(2, zoomedInClusters.size)
+  }
+
+  @Test
+  fun `MapViewModel computes distinct deterministic Bezier control points per POP ID`() {
+    val start = Offset(600f, 300f)
+    val end = Offset(450f, 220f)
+    val ctrlFra = MapViewModel.computeArcControlPoint(start, end, "fra", 600f)
+    val ctrlVie = MapViewModel.computeArcControlPoint(start, end, "vie", 600f)
+    val ctrlFraRepeat = MapViewModel.computeArcControlPoint(start, end, "fra", 600f)
+
+    assertEquals(ctrlFra, ctrlFraRepeat)
+    assertFalse(ctrlFra == ctrlVie)
+  }
+
+  @Test
+  fun `Default user preferences set Iran 32_000 53_000 as map origin`() {
+    val prefs = UserPreferences()
+    assertEquals(OriginPreset.IRAN_CENTER, prefs.originPreset)
+    assertEquals(32.000, prefs.originLat, 0.0001)
+    assertEquals(53.000, prefs.originLon, 0.0001)
   }
 }

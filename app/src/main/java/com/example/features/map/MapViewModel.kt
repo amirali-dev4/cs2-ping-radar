@@ -1,0 +1,355 @@
+package com.example.features.map
+
+import android.app.Application
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.R
+import com.example.core.model.SdrPopWithPing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.hypot
+
+data class MapRegionPreset(
+  val id: String,
+  val labelRes: Int,
+  val centerLat: Double,
+  val centerLon: Double,
+  val targetZoom: Float
+)
+
+val EQUAL_EARTH_REGION_PRESETS = listOf(
+  MapRegionPreset("all", R.string.continent_all, 15.0, 10.0, 1.0f),
+  MapRegionPreset("me", R.string.continent_middle_east, 29.0, 50.0, 2.8f),
+  MapRegionPreset("eu", R.string.continent_europe, 50.5, 11.0, 3.0f),
+  MapRegionPreset("as", R.string.continent_asia, 26.0, 104.0, 2.2f),
+  MapRegionPreset("na", R.string.continent_north_america, 40.0, -96.0, 2.2f)
+)
+
+data class MapPopNode(
+  val item: SdrPopWithPing,
+  val normX: Float,
+  val normY: Float
+)
+
+data class MapCluster(
+  val id: String,
+  val members: List<MapPopNode>,
+  val center: Offset,
+  val avgLat: Double,
+  val avgLon: Double
+) {
+  val isSingle: Boolean get() = members.size == 1
+  val primary: MapPopNode get() = members.first()
+}
+
+data class MapViewportState(
+  val geoFeatures: List<GeoProjectedFeature> = emptyList(),
+  val isGeoLoaded: Boolean = false,
+  val zoom: Float = 1.0f,
+  val pan: Offset = Offset.Zero,
+  val activePresetId: String = "all",
+  val selectedPopId: String? = null,
+  val sheetDismissed: Boolean = false,
+  val canvasSize: IntSize = IntSize.Zero
+)
+
+/**
+ * Dedicated ViewModel for the Equal Earth SDR World Map.
+ * Loads and pre-projects Natural Earth 1:110m GeoJSON features off the main thread,
+ * manages constrained zoom (100%..320%) & pan state, and provides POP clustering.
+ */
+class MapViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val geoRepository = NaturalEarthGeoRepository(application)
+
+  private val _state = MutableStateFlow(MapViewportState())
+  val state: StateFlow<MapViewportState> = _state.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      val features = geoRepository.loadProjectedFeatures()
+      _state.update { it.copy(geoFeatures = features, isGeoLoaded = true) }
+    }
+  }
+
+  fun onCanvasSizeChanged(size: IntSize) {
+    _state.update { current ->
+      if (current.canvasSize == size) current else current.copy(canvasSize = size)
+    }
+  }
+
+  fun ensureInitialSelection(defaultPopId: String?) {
+    if (_state.value.selectedPopId == null && defaultPopId != null) {
+      _state.update { it.copy(selectedPopId = defaultPopId) }
+    }
+  }
+
+  fun onTransformGesture(panDelta: Offset, zoomDelta: Float) {
+    _state.update { current ->
+      val w = current.canvasSize.width.toFloat()
+      val h = current.canvasSize.height.toFloat()
+      val newZoom = (current.zoom * zoomDelta).coerceIn(MIN_ZOOM, MAX_ZOOM)
+      val updatedPan = if (w > 0f && h > 0f) {
+        EqualEarthProjection.clampPan(
+          pan = Offset(current.pan.x + panDelta.x, current.pan.y + panDelta.y),
+          width = w,
+          height = h,
+          zoom = newZoom
+        )
+      } else {
+        Offset.Zero
+      }
+      current.copy(
+        zoom = newZoom,
+        pan = if (newZoom <= 1.01f) Offset.Zero else updatedPan,
+        activePresetId = if (newZoom <= 1.05f) "all" else ""
+      )
+    }
+  }
+
+  fun onDoubleTap(tapOffset: Offset) {
+    _state.update { current ->
+      val w = current.canvasSize.width.toFloat()
+      val h = current.canvasSize.height.toFloat()
+      if (w <= 0f || h <= 0f) return@update current
+
+      if (current.zoom > 1.6f) {
+        current.copy(zoom = MIN_ZOOM, pan = Offset.Zero, activePresetId = "all")
+      } else {
+        val prevZoom = current.zoom.coerceAtLeast(MIN_ZOOM)
+        val newZoom = 2.4f.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val scale = newZoom / prevZoom
+        val cx = w / 2f
+        val cy = h / 2f
+        val newPan = EqualEarthProjection.clampPan(
+          pan = Offset(
+            x = (current.pan.x - (tapOffset.x - cx)) * scale,
+            y = (current.pan.y - (tapOffset.y - cy)) * scale
+          ),
+          width = w,
+          height = h,
+          zoom = newZoom
+        )
+        current.copy(zoom = newZoom, pan = newPan, activePresetId = "")
+      }
+    }
+  }
+
+  fun focusRegion(preset: MapRegionPreset) {
+    _state.update { current ->
+      val targetZoom = preset.targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+      val w = current.canvasSize.width.toFloat()
+      val h = current.canvasSize.height.toFloat()
+      val targetPan = if (targetZoom <= 1.01f || w <= 0f || h <= 0f) {
+        Offset.Zero
+      } else {
+        EqualEarthProjection.calculatePanToCenter(
+          latDeg = preset.centerLat,
+          lonDeg = preset.centerLon,
+          width = w,
+          height = h,
+          zoom = targetZoom
+        )
+      }
+      current.copy(
+        zoom = targetZoom,
+        pan = targetPan,
+        activePresetId = preset.id
+      )
+    }
+  }
+
+  fun zoomIntoCluster(lat: Double, lon: Double) {
+    _state.update { current ->
+      val w = current.canvasSize.width.toFloat()
+      val h = current.canvasSize.height.toFloat()
+      val nextZoom = (current.zoom * 1.75f).coerceIn(2.2f, MAX_ZOOM)
+      val nextPan = if (w > 0f && h > 0f) {
+        EqualEarthProjection.calculatePanToCenter(lat, lon, w, h, nextZoom)
+      } else {
+        Offset.Zero
+      }
+      current.copy(zoom = nextZoom, pan = nextPan, activePresetId = "")
+    }
+  }
+
+  fun stepZoom(delta: Float) {
+    _state.update { current ->
+      val w = current.canvasSize.width.toFloat()
+      val h = current.canvasSize.height.toFloat()
+      val newZoom = (current.zoom + delta).coerceIn(MIN_ZOOM, MAX_ZOOM)
+      val scale = newZoom / current.zoom.coerceAtLeast(MIN_ZOOM)
+      val newPan = if (newZoom <= 1.01f || w <= 0f || h <= 0f) {
+        Offset.Zero
+      } else {
+        EqualEarthProjection.clampPan(
+          pan = Offset(current.pan.x * scale, current.pan.y * scale),
+          width = w,
+          height = h,
+          zoom = newZoom
+        )
+      }
+      current.copy(
+        zoom = newZoom,
+        pan = newPan,
+        activePresetId = if (newZoom <= 1.05f) "all" else ""
+      )
+    }
+  }
+
+  fun selectPop(popId: String) {
+    _state.update { it.copy(selectedPopId = popId, sheetDismissed = false) }
+  }
+
+  fun dismissSheet() {
+    _state.update { it.copy(sheetDismissed = true) }
+  }
+
+  suspend fun prepareMapNodes(rawPops: List<SdrPopWithPing>): List<MapPopNode> =
+    withContext(Dispatchers.Default) {
+      PopCoordinateQuality.applyToMapPops(rawPops).map { item ->
+        val (nx, ny) = EqualEarthProjection.projectNormalized(item.pop.lat, item.pop.lon)
+        MapPopNode(item = item, normX = nx, normY = ny)
+      }
+    }
+
+  companion object {
+    const val MIN_ZOOM = 1.0f   // 100%
+    const val MAX_ZOOM = 3.2f   // 320%
+
+    /**
+     * Computes deterministic Quadratic Bézier control point for a POP routing arc
+     * based on [popId] hash so overlapping regions fan out cleanly without colliding lines.
+     */
+    fun computeArcControlPoint(
+      start: Offset,
+      end: Offset,
+      popId: String,
+      canvasHeight: Float
+    ): Offset {
+      val dx = end.x - start.x
+      val dy = end.y - start.y
+      val dist = hypot(dx, dy).coerceAtLeast(1f)
+      val midX = (start.x + end.x) / 2f
+      val midY = (start.y + end.y) / 2f
+
+      val hash = abs(popId.hashCode())
+      // Deterministic variance in [-1f, +1f] and lift factor in [0.18f, 0.40f]
+      val signedJitter = ((hash % 201) - 100) / 100f
+      val liftFraction = 0.18f + ((hash / 201) % 23) * 0.01f
+      val archLift = (dist * liftFraction).coerceAtMost(canvasHeight * 0.34f)
+
+      // Unit perpendicular vector to the start->end segment
+      val perpX = -dy / dist
+      val perpY = dx / dist
+      val lateralOffset = dist * 0.14f * signedJitter
+
+      return Offset(
+        x = midX + perpX * lateralOffset,
+        y = midY - archLift + perpY * lateralOffset * 0.45f
+      )
+    }
+
+    /**
+     * Groups nearby POP nodes into clusters when zoomed out so pins never clutter.
+     * Actively probing POPs and the currently selected POP remain accessible.
+     */
+    fun clusterNodes(
+      nodes: List<MapPopNode>,
+      width: Float,
+      height: Float,
+      zoom: Float,
+      pan: Offset,
+      baseClusterRadiusPx: Float,
+      selectedPopId: String?
+    ): List<MapCluster> {
+      if (nodes.isEmpty() || width <= 0f || height <= 0f) return emptyList()
+
+      // Disable clustering once zoomed in >= 2.25x (225%)
+      val effectiveThreshold = if (zoom >= 2.25f) {
+        0f
+      } else {
+        baseClusterRadiusPx * ((2.25f - zoom) / 1.25f).coerceIn(0f, 1f)
+      }
+
+      val projected = nodes.map { node ->
+        node to EqualEarthProjection.normalizedToCanvas(
+          normX = node.normX,
+          normY = node.normY,
+          width = width,
+          height = height,
+          zoom = zoom,
+          pan = pan
+        )
+      }
+
+      if (effectiveThreshold <= 1f) {
+        return projected.map { (node, pos) ->
+          MapCluster(
+            id = node.item.pop.id,
+            members = listOf(node),
+            center = pos,
+            avgLat = node.item.pop.lat,
+            avgLon = node.item.pop.lon
+          )
+        }
+      }
+
+      // Prioritize selected/probing/lowest-ping POPs as cluster seeds
+      val sorted = projected.sortedWith(
+        compareBy<Pair<MapPopNode, Offset>>(
+          { it.first.item.pop.id != selectedPopId },
+          { !it.first.item.isProbing },
+          { it.first.item.pingResult?.avgPingMs ?: Int.MAX_VALUE }
+        )
+      )
+
+      val assigned = BooleanArray(sorted.size)
+      val clusters = ArrayList<MapCluster>(sorted.size)
+
+      for (i in sorted.indices) {
+        if (assigned[i]) continue
+        assigned[i] = true
+        val (seedNode, seedPos) = sorted[i]
+        val group = mutableListOf(seedNode to seedPos)
+
+        for (j in i + 1 until sorted.size) {
+          if (assigned[j]) continue
+          val (candNode, candPos) = sorted[j]
+          // Keep actively probing POPs as dedicated visible targets
+          if (candNode.item.isProbing) continue
+          val dist = hypot(candPos.x - seedPos.x, candPos.y - seedPos.y)
+          if (dist <= effectiveThreshold) {
+            assigned[j] = true
+            group.add(candNode to candPos)
+          }
+        }
+
+        val members = group.map { it.first }
+        val centerX = group.map { it.second.x }.average().toFloat()
+        val centerY = group.map { it.second.y }.average().toFloat()
+        val avgLat = members.map { it.item.pop.lat }.average()
+        val avgLon = members.map { it.item.pop.lon }.average()
+
+        clusters.add(
+          MapCluster(
+            id = members.joinToString("_") { it.item.pop.id },
+            members = members,
+            center = Offset(centerX, centerY),
+            avgLat = avgLat,
+            avgLon = avgLon
+          )
+        )
+      }
+      return clusters
+    }
+  }
+}
