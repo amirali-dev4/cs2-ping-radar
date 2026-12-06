@@ -38,11 +38,31 @@ jobs:
         name: app-debug
         path: app/build/outputs/apk/debug/app-debug.apk
 
+    - name: Rename APK for Release
+      run: mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk
+
     - name: Create GitHub Release
       uses: softprops/action-gh-release@v1
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         tag_name: v1.0.${{ github.run_number }}
-        name: Latest Build
-        files: app/build/outputs/apk/debug/app-debug.apk
+        name: CS2 Ping Radar - v1.0.${{ github.run_number }}
+        files: app/build/outputs/apk/debug/CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk
+        body: |
+          ## 🎯 CS2 Ping Radar — v1.0.${{ github.run_number }}
+
+          Measure real-time Counter-Strike 2 matchmaking latency directly against **Valve's official Steam Datagram Relay (SDR)** network.
+
+          ### ✨ Key Features
+          - 🌐 **Official Valve SDR Integration**: Live POP & relay discovery via `GetSDRConfig` (Retrofit + Moshi) with instant **Room** database caching.
+          - ⚡ **Real UDP Relay Probing**: Concurrent 3-sample `DatagramSocket` UDP probing (2s timeout) reporting average RTT, jitter, packet loss, and stability score.
+          - 🗺️ **Interactive World Map**: Global SDR POP markers color-coded by latency (`0–40ms` green, `41–80ms` yellow, `81–120ms` orange, `120ms+` red) with animated routing arcs.
+          - 📈 **24-Hour Telemetry & Stability**: Interactive 24h Room-backed ping history chart with touch scrubbing, stability ring gauge, and one-tap `IP:Port` copy.
+          - 🇮🇷 **Bilingual RTL / LTR at Runtime**: Instant switching between **Persian (فارسی - RTL)** and **English (LTR)** without restart, bundled **Vazirmatn**, **Space Grotesk**, and **Rajdhani** fonts, plus an optional Persian numerals (`۰-۹`) toggle.
+          - 🎨 **Neon Cyberpunk UI**: Jetpack Compose Material 3 interface with Cyberpunk Dark & Neon Light themes, glassmorphism cards, shimmer highlight card, and staggered animations.
+
+          ### 📥 Installation
+          1. Download **`CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk`** from the Assets section below.
+          2. Install it on your Android device (allow installation from unknown sources if prompted).
+          3. Tap **Start Ping Test** to find your lowest-latency CS2 routing POP!
