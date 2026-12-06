@@ -146,14 +146,23 @@ fun WorldMapScreen(
     ),
     label = "arcDash"
   )
-  val pulseRadius by arcTransition.animateFloat(
-    initialValue = 1f,
-    targetValue = 1.9f,
+  val radarPulsePhase by arcTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
     animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1400, easing = LinearEasing),
+      animation = tween(durationMillis = 2200, easing = LinearEasing),
       repeatMode = RepeatMode.Restart
     ),
-    label = "pinPulse"
+    label = "radarBeaconPulse"
+  )
+  val packetTravel by arcTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1800, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "arcPacketTravel"
   )
 
   fun focusRegion(preset: MapRegionPreset) {
@@ -309,11 +318,12 @@ fun WorldMapScreen(
           .padding(horizontal = 12.dp, vertical = 6.dp)
           .clip(RoundedCornerShape(24.dp))
           .background(
-            Brush.verticalGradient(
-              listOf(
-                colors.bgGradient.first().copy(alpha = 0.94f),
-                colors.glassSurface
-              )
+            Brush.radialGradient(
+              colors = if (colors.isDark) {
+                listOf(Color(0xFF0E1635), Color(0xFF06091B))
+              } else {
+                listOf(Color(0xFFEFF5FF), Color(0xFFDCE7FB))
+              }
             )
           )
           .border(
@@ -398,8 +408,23 @@ fun WorldMapScreen(
           val w = size.width
           val h = size.height
 
+          // Subtle cyber ocean ambient radar glow
+          drawCircle(
+            brush = Brush.radialGradient(
+              colors = listOf(
+                colors.accentCyan.copy(alpha = if (colors.isDark) 0.10f else 0.08f),
+                colors.accentPurple.copy(alpha = if (colors.isDark) 0.05f else 0.04f),
+                Color.Transparent
+              ),
+              center = Offset(w / 2f, h / 2f),
+              radius = min(w, h) * 0.72f
+            ),
+            radius = min(w, h) * 0.72f,
+            center = Offset(w / 2f, h / 2f)
+          )
+
           // Mercator coordinate graticule
-          val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.08f else 0.12f)
+          val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.07f else 0.11f)
           val majorGridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.16f else 0.22f)
           for (lonStep in -150..150 step 30) {
             val p1 = projectLatLon(MERCATOR_LAT_MAX, lonStep.toDouble(), w, h, zoom, pan)
@@ -408,7 +433,7 @@ fun WorldMapScreen(
               color = if (lonStep == 0) majorGridColor else gridColor,
               start = p1,
               end = p2,
-              strokeWidth = (if (lonStep == 0) 1.1 else 0.8).dp.toPx()
+              strokeWidth = (if (lonStep == 0) 1.0 else 0.7).dp.toPx()
             )
           }
           for (latStep in -45..75 step 30) {
@@ -418,10 +443,10 @@ fun WorldMapScreen(
               color = if (latStep == 0) majorGridColor else gridColor,
               start = p1,
               end = p2,
-              strokeWidth = (if (latStep == 0) 1.1 else 0.8).dp.toPx()
+              strokeWidth = (if (latStep == 0) 1.0 else 0.7).dp.toPx()
             )
           }
-          // Equator line
+          // Dashed Equator line
           val eqLeft = projectLatLon(0.0, -180.0, w, h, zoom, pan)
           val eqRight = projectLatLon(0.0, 180.0, w, h, zoom, pan)
           drawLine(
@@ -432,39 +457,97 @@ fun WorldMapScreen(
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
           )
 
-          // Detailed world continent & island vector polygons
-          val glowStroke = Stroke(
+          // Dark cyber gradient fill inside continents + multi-layer neon glow outlines + drop shadow
+          val landGradientBrush = if (colors.isDark) {
+            Brush.linearGradient(
+              colors = listOf(Color(0xFF1D2A58), Color(0xFF101836), Color(0xFF090D22)),
+              start = Offset(0f, 0f),
+              end = Offset(w, h)
+            )
+          } else {
+            Brush.linearGradient(
+              colors = listOf(Color(0xFFE3ECFF), Color(0xFFC5D5F7)),
+              start = Offset(0f, 0f),
+              end = Offset(w, h)
+            )
+          }
+
+          val outlineGradientBrush = Brush.linearGradient(
+            colors = listOf(
+              colors.accentCyan.copy(alpha = if (colors.isDark) 0.92f else 0.85f),
+              colors.accentPurple.copy(alpha = if (colors.isDark) 0.82f else 0.78f)
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(w, h)
+          )
+
+          val shadowOffsetX = 2.dp.toPx()
+          val shadowOffsetY = 3.5.dp.toPx()
+          val shadowColor = if (colors.isDark) {
+            Color.Black.copy(alpha = 0.55f)
+          } else {
+            Color(0xFF1E293B).copy(alpha = 0.14f)
+          }
+
+          val wideGlowStroke = Stroke(
+            width = 7.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+          val midGlowStroke = Stroke(
             width = 3.2.dp.toPx(),
             cap = StrokeCap.Round,
             join = StrokeJoin.Round
           )
           val crispStroke = Stroke(
-            width = 1.15.dp.toPx(),
+            width = 1.35.dp.toPx(),
             cap = StrokeCap.Round,
             join = StrokeJoin.Round
           )
+
           WorldAtlasData.LANDMASS_POLYGONS.forEach { polygon ->
             val path = Path()
+            val shadowPath = Path()
             polygon.forEachIndexed { idx, (lat, lon) ->
               val pt = projectLatLon(lat, lon, w, h, zoom, pan)
-              if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+              if (idx == 0) {
+                path.moveTo(pt.x, pt.y)
+                shadowPath.moveTo(pt.x + shadowOffsetX, pt.y + shadowOffsetY)
+              } else {
+                path.lineTo(pt.x, pt.y)
+                shadowPath.lineTo(pt.x + shadowOffsetX, pt.y + shadowOffsetY)
+              }
             }
             path.close()
-            drawPath(path, color = colors.mapLandFill)
+            shadowPath.close()
+
+            // Drop shadow behind landmass
+            drawPath(shadowPath, color = shadowColor)
+            // Subtle dark gradient interior
+            drawPath(path, brush = landGradientBrush)
+            // Outer neon cyan/purple bloom
             drawPath(
               path,
-              color = colors.accentCyan.copy(alpha = 0.18f),
-              style = glowStroke
+              color = colors.accentCyan.copy(alpha = if (colors.isDark) 0.08f else 0.06f),
+              style = wideGlowStroke
             )
             drawPath(
               path,
-              color = colors.mapLandStroke.copy(alpha = if (colors.isDark) 0.75f else 0.85f),
-              style = crispStroke
+              color = colors.accentCyan.copy(alpha = if (colors.isDark) 0.22f else 0.16f),
+              style = midGlowStroke
             )
+            // Crisp neon border highlight
+            drawPath(path, brush = outlineGradientBrush, style = crispStroke)
           }
 
-          // Inland seas (Black Sea, Caspian Sea) for unmistakable Middle East & Eurasia geography
-          val seaFill = colors.bgGradient.first().copy(alpha = 0.96f)
+          // Inland seas (Black Sea, Caspian Sea)
+          val seaFillBrush = Brush.radialGradient(
+            colors = if (colors.isDark) {
+              listOf(Color(0xFF0A1128), Color(0xFF050817))
+            } else {
+              listOf(Color(0xFFE7F0FF), Color(0xFFD5E2FA))
+            }
+          )
           WorldAtlasData.INLAND_SEA_CUTOUTS.forEach { polygon ->
             val path = Path()
             polygon.forEachIndexed { idx, (lat, lon) ->
@@ -472,21 +555,38 @@ fun WorldMapScreen(
               if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
             }
             path.close()
-            drawPath(path, color = seaFill)
+            drawPath(path, brush = seaFillBrush)
             drawPath(
               path,
-              color = colors.mapLandStroke.copy(alpha = if (colors.isDark) 0.75f else 0.85f),
-              style = crispStroke
+              color = colors.accentCyan.copy(alpha = 0.20f),
+              style = midGlowStroke
             )
+            drawPath(path, brush = outlineGradientBrush, style = crispStroke)
           }
 
-          // Animated routing arc from Origin POP to Selected POP
+          // Radar range rings around user's origin POP
+          if (originPop != null) {
+            val originPt = projectLatLon(originPop.pop.lat, originPop.pop.lon, w, h, zoom, pan)
+            listOf(28.dp.toPx(), 54.dp.toPx()).forEach { ringRadius ->
+              drawCircle(
+                color = colors.accentPurple.copy(alpha = 0.16f),
+                radius = ringRadius,
+                center = originPt,
+                style = Stroke(
+                  width = 1.dp.toPx(),
+                  pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                )
+              )
+            }
+          }
+
+          // Glowing energy arc connecting user's origin location to selected POP
           if (originPop != null && selectedPop != null && originPop.pop.id != selectedPop.pop.id) {
             val startPt = projectLatLon(originPop.pop.lat, originPop.pop.lon, w, h, zoom, pan)
             val endPt = projectLatLon(selectedPop.pop.lat, selectedPop.pop.lon, w, h, zoom, pan)
             val midX = (startPt.x + endPt.x) / 2f
             val dist = hypot(endPt.x - startPt.x, endPt.y - startPt.y)
-            val lift = min(dist * 0.35f, h * 0.28f)
+            val lift = min(dist * 0.36f, h * 0.30f)
             val ctrlPt = Offset(midX, ((startPt.y + endPt.y) / 2f) - lift)
 
             val arcPath = Path().apply {
@@ -494,72 +594,141 @@ fun WorldMapScreen(
               quadraticTo(ctrlPt.x, ctrlPt.y, endPt.x, endPt.y)
             }
             val arcColor = pingMsColor(selectedPop.pingResult?.avgPingMs, colors.isDark)
+
+            // Wide ambient neon bloom
             drawPath(
               path = arcPath,
-              color = arcColor.copy(alpha = 0.28f),
-              style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
+              color = arcColor.copy(alpha = 0.14f),
+              style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
             )
+            // Mid neon glow
             drawPath(
               path = arcPath,
-              brush = Brush.linearGradient(listOf(colors.accentPurple, arcColor)),
+              brush = Brush.linearGradient(
+                listOf(colors.accentPurple.copy(alpha = 0.38f), arcColor.copy(alpha = 0.42f))
+              ),
+              style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+            )
+            // Core solid neon line
+            drawPath(
+              path = arcPath,
+              brush = Brush.linearGradient(listOf(colors.accentPurple, colors.accentCyan, arcColor)),
+              style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+            // Animated dashed energy stream overlay
+            drawPath(
+              path = arcPath,
+              color = Color.White.copy(alpha = 0.65f),
               style = Stroke(
-                width = 2.2.dp.toPx(),
+                width = 1.4.dp.toPx(),
                 cap = StrokeCap.Round,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), -arcPhase)
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 18f), -arcPhase)
               )
             )
+
+            // Traveling glowing packet orb along quadratic Bezier
+            val t = packetTravel
+            val oneMinusT = 1f - t
+            val packetX = oneMinusT * oneMinusT * startPt.x +
+              2f * oneMinusT * t * ctrlPt.x +
+              t * t * endPt.x
+            val packetY = oneMinusT * oneMinusT * startPt.y +
+              2f * oneMinusT * t * ctrlPt.y +
+              t * t * endPt.y
+            val packetPos = Offset(packetX, packetY)
+
             drawCircle(
-              color = colors.accentPurple,
-              radius = 5.5.dp.toPx(),
-              center = startPt
+              brush = Brush.radialGradient(
+                colors = listOf(Color.White, colors.accentCyan.copy(alpha = 0.75f), Color.Transparent),
+                center = packetPos,
+                radius = 12.dp.toPx()
+              ),
+              radius = 12.dp.toPx(),
+              center = packetPos
+            )
+            drawCircle(
+              color = Color.White,
+              radius = 3.2.dp.toPx(),
+              center = packetPos
             )
           }
 
-          // Valve SDR POP pins plotted at exact Mercator lat/lon
-          pops.forEach { item ->
+          // Valve SDR POP pins rendered as glowing radar beacons with continuous animated pulse
+          pops.forEachIndexed { idx, item ->
             val pt = projectLatLon(item.pop.lat, item.pop.lon, w, h, zoom, pan)
             val ping = item.pingResult?.avgPingMs
-            val pinColor = if (ping == null && item.pingResult == null) {
-              colors.accentCyan
-            } else {
-              pingMsColor(ping, colors.isDark)
-            }
+            val isOrigin = item.pop.id == originPop?.pop?.id
             val isSelected = item.pop.id == selectedPop?.pop?.id
+            val pinColor = when {
+              isOrigin -> colors.accentPurple
+              ping == null && item.pingResult == null -> colors.accentCyan
+              else -> pingMsColor(ping, colors.isDark)
+            }
             val baseRadius = when {
-              ping == null -> 4.8.dp.toPx()
-              ping <= 40 -> 7.dp.toPx()
-              ping <= 80 -> 6.2.dp.toPx()
-              ping <= 120 -> 5.4.dp.toPx()
-              else -> 4.8.dp.toPx()
+              isSelected || isOrigin -> 6.8.dp.toPx()
+              ping == null -> 4.6.dp.toPx()
+              ping <= 40 -> 6.5.dp.toPx()
+              ping <= 80 -> 5.8.dp.toPx()
+              ping <= 120 -> 5.2.dp.toPx()
+              else -> 4.6.dp.toPx()
             }
 
+            // Staggered continuous radar-ping expanding ripple for each beacon
+            val localPulse = (radarPulsePhase + idx * 0.13f) % 1f
+            val rippleRadius = baseRadius * (1.15f + localPulse * if (isSelected || isOrigin) 2.8f else 2.1f)
+            val rippleAlpha = (1f - localPulse) * if (isSelected || isOrigin) 0.75f else 0.45f
+            drawCircle(
+              color = pinColor.copy(alpha = rippleAlpha),
+              radius = rippleRadius,
+              center = pt,
+              style = Stroke(width = if (isSelected || isOrigin) 1.6.dp.toPx() else 1.1.dp.toPx())
+            )
+
+            if (isSelected || isOrigin) {
+              val secondPulse = (localPulse + 0.5f) % 1f
+              drawCircle(
+                color = pinColor.copy(alpha = (1f - secondPulse) * 0.55f),
+                radius = baseRadius * (1.15f + secondPulse * 2.8f),
+                center = pt,
+                style = Stroke(width = 1.2.dp.toPx())
+              )
+            }
+
+            // Radial neon halo
+            val haloRadius = baseRadius * if (isSelected) 3.1f else 2.4f
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(pinColor.copy(alpha = 0.60f), pinColor.copy(alpha = 0.15f), Color.Transparent),
+                center = pt,
+                radius = haloRadius
+              ),
+              radius = haloRadius,
+              center = pt
+            )
+
+            // Target ring for selected / origin beacon
             if (isSelected) {
               drawCircle(
-                color = pinColor.copy(alpha = 0.30f),
-                radius = baseRadius * pulseRadius * 1.45f,
-                center = pt
-              )
-              drawCircle(
-                color = Color.White,
-                radius = baseRadius + 2.2.dp.toPx(),
+                color = Color.White.copy(alpha = 0.92f),
+                radius = baseRadius + 2.5.dp.toPx(),
                 center = pt,
-                style = Stroke(width = 1.6.dp.toPx())
-              )
-            } else {
-              drawCircle(
-                color = pinColor.copy(alpha = 0.24f),
-                radius = baseRadius * 1.65f,
-                center = pt
+                style = Stroke(width = 1.5.dp.toPx())
               )
             }
 
+            // Beacon core & bright specular center
             drawCircle(
               color = pinColor,
               radius = baseRadius,
               center = pt
             )
+            drawCircle(
+              color = Color.White.copy(alpha = 0.90f),
+              radius = baseRadius * 0.42f,
+              center = pt
+            )
 
-            if (isSelected || zoom >= 2.1f) {
+            if (isSelected || isOrigin || zoom >= 2.1f) {
               val label = item.pop.id.uppercase()
               val measured = textMeasurer.measure(
                 text = label,
@@ -569,13 +738,13 @@ fun WorldMapScreen(
                 )
               )
               val labelOffset = Offset(
-                x = pt.x + baseRadius + 4.dp.toPx(),
+                x = pt.x + baseRadius + 5.dp.toPx(),
                 y = pt.y - measured.size.height / 2f
               )
               if (labelOffset.x + measured.size.width <= w && labelOffset.y >= 0f && labelOffset.y + measured.size.height <= h) {
                 drawText(
                   textLayoutResult = measured,
-                  color = if (isSelected) Color.White else colors.textPrimary.copy(alpha = 0.9f),
+                  color = if (isSelected) Color.White else colors.textPrimary.copy(alpha = 0.92f),
                   topLeft = labelOffset
                 )
               }

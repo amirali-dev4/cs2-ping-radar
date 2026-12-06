@@ -1,5 +1,6 @@
 package com.example.core.data.repository
 
+import android.util.Log
 import com.example.core.data.local.CachedPingEntity
 import com.example.core.data.local.PingHistoryEntity
 import com.example.core.data.local.RadarDao
@@ -52,16 +53,51 @@ class SdrRepository(
       return@withContext Result.success(dao.countSdrPops())
     }
     return@withContext try {
-      val response = api.getSdrConfig()
-      val pops = SdrPopMapper.mapResponse(response)
+      val response = api.getSdrConfigRaw()
+      val httpCode = response.code()
+      runCatching { Log.d(TAG, "GetSDRConfig HTTP status=$httpCode successful=${response.isSuccessful}") }
+
+      if (!response.isSuccessful) {
+        val errBody = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+        runCatching {
+          Log.e(TAG, "GetSDRConfig HTTP error $httpCode: ${errBody.take(1500)}")
+        }
+        return@withContext Result.failure(
+          IllegalStateException("Steam API returned HTTP $httpCode")
+        )
+      }
+
+      val rawJson = try {
+        response.body()?.string().orEmpty()
+      } catch (e: Exception) {
+        runCatching { Log.e(TAG, "Failed reading GetSDRConfig response body", e) }
+        return@withContext Result.failure(e)
+      }
+
+      runCatching {
+        Log.d(TAG, "GetSDRConfig rawJson length=${rawJson.length}, preview=${rawJson.take(1500)}")
+      }
+
+      val pops = try {
+        SdrPopMapper.mapRawJson(rawJson)
+      } catch (e: Exception) {
+        runCatching { Log.e(TAG, "SdrPopMapper.mapRawJson failed", e) }
+        return@withContext Result.failure(e)
+      }
+
       if (pops.isEmpty()) {
+        runCatching {
+          Log.e(TAG, "GetSDRConfig parsed 0 POPs. Raw preview: ${rawJson.take(1000)}")
+        }
         Result.failure(IllegalStateException("Empty SDR POP list from Steam API"))
       } else {
         val now = System.currentTimeMillis()
         dao.replaceSdrPops(pops.map { SdrPopEntity.fromDomain(it, now) })
+        runCatching { Log.d(TAG, "Cached ${pops.size} Valve SDR POPs into Room") }
         Result.success(pops.size)
       }
     } catch (e: Exception) {
+      runCatching { Log.e(TAG, "GetSDRConfig network/parse exception", e) }
       Result.failure(e)
     }
   }
@@ -100,6 +136,7 @@ class SdrRepository(
   }
 
   companion object {
+    private const val TAG = "SdrRepository"
     const val TWENTY_FOUR_HOURS_MS = 24L * 60L * 60L * 1000L
   }
 }

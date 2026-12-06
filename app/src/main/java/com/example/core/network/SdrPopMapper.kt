@@ -1,14 +1,19 @@
 package com.example.core.network
 
+import android.util.Log
 import com.example.core.model.Continent
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrRelay
+import com.squareup.moshi.JsonReader
+import okio.Buffer
 
 /**
  * Maps Valve's GetSDRConfig JSON response into localized SdrPop domain models
  * enriched with continent classification and geographic coordinates for the world map.
  */
 object SdrPopMapper {
+
+  private const val TAG = "SdrPopMapper"
 
   private data class PopGeoMeta(
     val regionEn: String,
@@ -25,36 +30,302 @@ object SdrPopMapper {
 
   private val PARTNER_KEYWORDS = listOf("alibaba", "tencent", "perfect world")
 
+  /**
+   * Resiliently parses the raw Steam GetSDRConfig JSON string via Moshi's streaming JsonReader
+   * so an unexpected field type or single malformed POP entry never crashes the entire fetch.
+   */
+  fun mapRawJson(rawJson: String): List<SdrPop> {
+    if (rawJson.isBlank()) return emptyList()
+    val allParsed = ArrayList<Pair<SdrPop, Boolean>>()
+    try {
+      val reader = JsonReader.of(Buffer().writeUtf8(rawJson))
+      reader.isLenient = true
+      if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+        safeLogError("Expected root JSON object, got ${reader.peek()}")
+        return emptyList()
+      }
+      reader.beginObject()
+      while (reader.hasNext()) {
+        when (reader.nextName()) {
+          "pops" -> parsePopsObject(reader, allParsed)
+          "routing" -> {
+            if (reader.peek() == JsonReader.Token.BEGIN_OBJECT) {
+              reader.beginObject()
+              while (reader.hasNext()) {
+                if (reader.nextName() == "pops") {
+                  parsePopsObject(reader, allParsed)
+                } else {
+                  reader.skipValue()
+                }
+              }
+              reader.endObject()
+            } else {
+              reader.skipValue()
+            }
+          }
+          else -> reader.skipValue()
+        }
+      }
+      reader.endObject()
+    } catch (e: Exception) {
+      safeLogError("Failed while streaming GetSDRConfig JSON", e)
+    }
+
+    val officialOnly = allParsed.filter { !it.second }.map { it.first }
+    val result = if (officialOnly.isNotEmpty()) {
+      officialOnly
+    } else {
+      // Resilience fallback: never throw away the entire list if partner flags shift unexpectedly
+      allParsed.map { it.first }
+    }
+    safeLogDebug("Parsed ${allParsed.size} POPs with relays -> returning ${result.size} POPs")
+    return result.sortedBy { it.name }
+  }
+
+  private fun parsePopsObject(
+    reader: JsonReader,
+    out: MutableList<Pair<SdrPop, Boolean>>
+  ) {
+    if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+      reader.skipValue()
+      return
+    }
+    var loggedSample = false
+    reader.beginObject()
+    while (reader.hasNext()) {
+      val key = reader.nextName()
+      try {
+        if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+          reader.skipValue()
+          continue
+        }
+        val cleanKey = key.trim().lowercase()
+        var rawDesc = ""
+        var partnersMask = 0
+        var relays = emptyList<SdrRelay>()
+        var rawGeoLat: Double? = null
+        var rawGeoLon: Double? = null
+
+        reader.beginObject()
+        while (reader.hasNext()) {
+          when (reader.nextName()) {
+            "desc" -> rawDesc = readStringSafely(reader).trim()
+            "partners" -> partnersMask = readIntSafely(reader, defaultValue = 0)
+            "relays" -> relays = readRelaysSafely(reader)
+            "geo", "loc" -> {
+              val coords = readGeoArraySafely(reader)
+              if (coords != null) {
+                rawGeoLat = coords.first
+                rawGeoLon = coords.second
+              }
+            }
+            "geo_coordinates" -> {
+              val coords = readGeoObjectSafely(reader)
+              if (coords != null) {
+                rawGeoLat = coords.first
+                rawGeoLon = coords.second
+              }
+            }
+            else -> reader.skipValue()
+          }
+        }
+        reader.endObject()
+
+        if (!loggedSample) {
+          loggedSample = true
+          safeLogDebug("Sample POP '$cleanKey' desc='$rawDesc' partners=$partnersMask relays=${relays.size}")
+        }
+
+        if (relays.isEmpty()) continue
+
+        val desc = rawDesc.ifBlank { cleanKey.uppercase() }
+        val meta = POP_CATALOG[cleanKey] ?: inferMetaFromDesc(cleanKey, desc)
+        val lat = rawGeoLat?.takeIf { it in -90.0..90.0 } ?: meta.lat
+        val lon = rawGeoLon?.takeIf { it in -180.0..180.0 } ?: meta.lon
+
+        val isChinaPartnerOnly = isPartnerOnlyPop(cleanKey, desc, partnersMask)
+        val pop = SdrPop(
+          id = cleanKey,
+          name = desc,
+          region = meta.regionEn,
+          nameFa = meta.nameFa.ifBlank { desc },
+          regionFa = meta.regionFa.ifBlank { meta.regionEn },
+          continent = meta.continent,
+          lat = lat,
+          lon = lon,
+          flag = meta.flag,
+          relays = relays
+        )
+        out.add(pop to isChinaPartnerOnly)
+      } catch (e: Exception) {
+        safeLogError("Skipping malformed POP '$key'", e)
+      }
+    }
+    reader.endObject()
+  }
+
+  private fun readRelaysSafely(reader: JsonReader): List<SdrRelay> {
+    if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
+      reader.skipValue()
+      return emptyList()
+    }
+    val relays = ArrayList<SdrRelay>()
+    reader.beginArray()
+    while (reader.hasNext()) {
+      if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+        reader.skipValue()
+        continue
+      }
+      var ipv4 = ""
+      var rangePort: Int? = null
+      var singlePort: Int? = null
+
+      reader.beginObject()
+      while (reader.hasNext()) {
+        when (reader.nextName()) {
+          "ipv4" -> ipv4 = readStringSafely(reader).trim()
+          "port_range" -> rangePort = readFirstPortFromRangeSafely(reader)
+          "port" -> singlePort = readIntSafely(reader, defaultValue = -1).takeIf { it in 1..65535 }
+          else -> reader.skipValue()
+        }
+      }
+      reader.endObject()
+
+      if (IPV4_REGEX.matches(ipv4)) {
+        val port = rangePort ?: singlePort ?: 27015
+        relays.add(SdrRelay(ip = ipv4, port = port))
+      }
+    }
+    reader.endArray()
+    return relays
+  }
+
+  private fun readFirstPortFromRangeSafely(reader: JsonReader): Int? {
+    if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
+      reader.skipValue()
+      return null
+    }
+    var firstPort: Int? = null
+    reader.beginArray()
+    while (reader.hasNext()) {
+      val v = readIntSafely(reader, defaultValue = -1)
+      if (firstPort == null && v in 1..65535) {
+        firstPort = v
+      }
+    }
+    reader.endArray()
+    return firstPort
+  }
+
+  private fun readGeoArraySafely(reader: JsonReader): Pair<Double, Double>? {
+    if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
+      reader.skipValue()
+      return null
+    }
+    val vals = ArrayList<Double>(2)
+    reader.beginArray()
+    while (reader.hasNext()) {
+      val d = readDoubleSafely(reader)
+      if (d != null) vals.add(d)
+    }
+    reader.endArray()
+    if (vals.size < 2) return null
+    // Valve's "geo" array is [longitude, latitude]
+    val lon = vals[0]
+    val lat = vals[1]
+    return if (lat in -90.0..90.0 && lon in -180.0..180.0) lat to lon else null
+  }
+
+  private fun readGeoObjectSafely(reader: JsonReader): Pair<Double, Double>? {
+    if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
+      reader.skipValue()
+      return null
+    }
+    var lat: Double? = null
+    var lon: Double? = null
+    reader.beginObject()
+    while (reader.hasNext()) {
+      when (reader.nextName()) {
+        "latitude" -> lat = readDoubleSafely(reader)
+        "longitude" -> lon = readDoubleSafely(reader)
+        else -> reader.skipValue()
+      }
+    }
+    reader.endObject()
+    val validLat = lat?.takeIf { it in -90.0..90.0 } ?: return null
+    val validLon = lon?.takeIf { it in -180.0..180.0 } ?: return null
+    return validLat to validLon
+  }
+
+  private fun readStringSafely(reader: JsonReader): String {
+    return when (reader.peek()) {
+      JsonReader.Token.STRING -> reader.nextString()
+      JsonReader.Token.NUMBER -> reader.nextString()
+      else -> {
+        reader.skipValue()
+        ""
+      }
+    }
+  }
+
+  private fun readIntSafely(reader: JsonReader, defaultValue: Int): Int {
+    return when (reader.peek()) {
+      JsonReader.Token.NUMBER -> runCatching { reader.nextInt() }.getOrElse {
+        runCatching { reader.nextDouble().toInt() }.getOrDefault(defaultValue)
+      }
+      JsonReader.Token.STRING -> reader.nextString().toIntOrNull() ?: defaultValue
+      else -> {
+        reader.skipValue()
+        defaultValue
+      }
+    }
+  }
+
+  private fun readDoubleSafely(reader: JsonReader): Double? {
+    return when (reader.peek()) {
+      JsonReader.Token.NUMBER -> runCatching { reader.nextDouble() }.getOrNull()?.takeIf { !it.isNaN() }
+      JsonReader.Token.STRING -> reader.nextString().toDoubleOrNull()?.takeIf { !it.isNaN() }
+      else -> {
+        reader.skipValue()
+        null
+      }
+    }
+  }
+
+  /**
+   * In Steam GetSDRConfig, `partners` is a bitmask where bit 0 (1) = Valve/Steam global
+   * and bit 1 (2) = Perfect World / Steam China.
+   * Only POPs restricted to non-Valve partners (e.g. partners == 2, or pw-prefixed / Alibaba / Tencent)
+   * should be excluded from the global matchmaking radar.
+   */
+  private fun isPartnerOnlyPop(cleanKey: String, desc: String, partnersMask: Int): Boolean {
+    if (partnersMask > 0 && (partnersMask and 1) == 0) return true
+    if (cleanKey.startsWith("pw")) return true
+    val lowerDesc = desc.lowercase()
+    return PARTNER_KEYWORDS.any { it in lowerDesc }
+  }
+
   fun mapResponse(response: SdrConfigResponseDto): List<SdrPop> {
-    return response.pops.entries.mapNotNull { (key, dto) ->
+    val allParsed = response.pops.entries.mapNotNull { (key, dto) ->
       val cleanKey = key.trim().lowercase()
       val rawDesc = dto.desc?.trim().orEmpty()
 
-      // Exclude partner-only POPs (e.g., Perfect World / Alibaba Cloud Beijing with partners > 0)
-      if ((dto.partners ?: 0) > 0) return@mapNotNull null
-      if (cleanKey.startsWith("pw")) return@mapNotNull null
-      val lowerDesc = rawDesc.lowercase()
-      if (PARTNER_KEYWORDS.any { it in lowerDesc }) return@mapNotNull null
-
-      // Strictly extract official relays from the POP's "relays" array
       val relays = dto.relays.orEmpty().mapNotNull { relayDto ->
         val ip = relayDto.ipv4?.trim().orEmpty()
         if (!IPV4_REGEX.matches(ip)) return@mapNotNull null
         val port = relayDto.portRange?.firstOrNull()?.takeIf { it in 1..65535 }
           ?: relayDto.port?.takeIf { it in 1..65535 }
-          ?: return@mapNotNull null
+          ?: 27015
         SdrRelay(ip = ip, port = port)
       }
       if (relays.isEmpty()) return@mapNotNull null
 
       val desc = rawDesc.ifBlank { cleanKey.uppercase() }
       val meta = POP_CATALOG[cleanKey] ?: inferMetaFromDesc(cleanKey, desc)
-
-      // Valve's "geo" array is [longitude, latitude]
       val lon = dto.geo?.getOrNull(0)?.takeIf { it in -180.0..180.0 } ?: meta.lon
       val lat = dto.geo?.getOrNull(1)?.takeIf { it in -90.0..90.0 } ?: meta.lat
 
-      SdrPop(
+      val pop = SdrPop(
         id = cleanKey,
         name = desc,
         region = meta.regionEn,
@@ -66,7 +337,22 @@ object SdrPopMapper {
         flag = meta.flag,
         relays = relays
       )
-    }.sortedBy { it.name }
+      pop to isPartnerOnlyPop(cleanKey, desc, dto.partners ?: 0)
+    }
+
+    val officialOnly = allParsed.filter { !it.second }.map { it.first }
+    return (if (officialOnly.isNotEmpty()) officialOnly else allParsed.map { it.first })
+      .sortedBy { it.name }
+  }
+
+  private fun safeLogDebug(message: String) {
+    runCatching { Log.d(TAG, message) }
+  }
+
+  private fun safeLogError(message: String, throwable: Throwable? = null) {
+    runCatching {
+      if (throwable != null) Log.e(TAG, message, throwable) else Log.e(TAG, message)
+    }
   }
 
   private fun inferMetaFromDesc(key: String, desc: String): PopGeoMeta {

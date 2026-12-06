@@ -148,7 +148,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
   init {
     viewModelScope.launch {
       // Load instantly from Room if cached; fetch from Valve SDR API on first launch
-      sdrRepo.syncSdrConfigIfNeeded(forceRemote = false)
+      sdrRepo.syncSdrConfigIfNeeded(forceRemote = false).onFailure { err ->
+        runCatching { android.util.Log.e("RadarViewModel", "Initial SDR sync failed", err) }
+      }
       isInitialLoadingFlow.value = false
     }
     observeAutoRefresh()

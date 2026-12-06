@@ -104,6 +104,52 @@ class PingEngineUnitTest {
   }
 
   @Test
+  fun `SdrPopMapper mapRawJson keeps Valve POPs with partners=1 or 3 and tolerates malformed entries`() {
+    val rawJson = """
+      {
+        "revision": 998877,
+        "pops": {
+          "fra": {
+            "desc": "Frankfurt",
+            "geo": [8.6821, 50.1109],
+            "partners": 1,
+            "relays": [
+              { "ipv4": "155.133.248.34", "port_range": [27015, 27068] }
+            ]
+          },
+          "hkg": {
+            "desc": "Hong Kong",
+            "geo": [114.1694, 22.3193],
+            "partners": 3,
+            "relays": [
+              { "ipv4": "153.254.86.10" }
+            ]
+          },
+          "bjs": {
+            "desc": "Alibaba Cloud Beijing",
+            "geo": [116.4074, 39.9042],
+            "partners": 2,
+            "relays": [
+              { "ipv4": "39.156.182.1", "port_range": [27015, 27068] }
+            ]
+          },
+          "broken_pop": {
+            "desc": 12345,
+            "partners": { "unexpected": true },
+            "relays": "not_an_array"
+          }
+        }
+      }
+    """.trimIndent()
+
+    val pops = SdrPopMapper.mapRawJson(rawJson)
+    assertEquals(2, pops.size)
+    assertTrue(pops.any { it.id == "fra" })
+    assertTrue(pops.any { it.id == "hkg" && it.primaryRelay?.port == 27015 })
+    assertFalse(pops.any { it.id == "bjs" || it.id == "broken_pop" })
+  }
+
+  @Test
   fun `RealUdpProber sends valid Source Engine A2S_INFO payload`() {
     val expected = byteArrayOf(
       0xFF.toByte(),
