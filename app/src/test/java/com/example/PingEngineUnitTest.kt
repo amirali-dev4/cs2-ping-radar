@@ -12,6 +12,7 @@ import com.example.core.network.SdrNetworkModule
 import com.example.core.network.SdrPopMapper
 import com.example.core.network.UdpProber
 import com.example.core.util.NumberFormatter
+import com.example.features.map.WorldAtlasData
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -220,5 +221,20 @@ class PingEngineUnitTest {
     assertEquals("42", NumberFormatter.formatInt(42, usePersianDigits = false))
     assertEquals("۴۲", NumberFormatter.formatInt(42, usePersianDigits = true))
     assertEquals("۱۰۸ ms", NumberFormatter.formatText("108 ms", usePersianDigits = true))
+  }
+
+  @Test
+  fun `WorldAtlasData polygons contain valid detailed geographic coordinates`() {
+    assertTrue(WorldAtlasData.LANDMASS_POLYGONS.size >= 25)
+    assertTrue(WorldAtlasData.INLAND_SEA_CUTOUTS.size >= 2)
+    val totalPoints = WorldAtlasData.LANDMASS_POLYGONS.sumOf { it.size }
+    assertTrue(totalPoints >= 300)
+    (WorldAtlasData.LANDMASS_POLYGONS + WorldAtlasData.INLAND_SEA_CUTOUTS).forEach { polygon ->
+      assertTrue(polygon.size >= 4)
+      polygon.forEach { (lat, lon) ->
+        assertTrue("Invalid lat $lat", lat in -90.0..90.0)
+        assertTrue("Invalid lon $lon", lon in -180.0..180.0)
+      }
+    }
   }
 }

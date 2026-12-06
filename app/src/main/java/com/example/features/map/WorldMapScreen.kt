@@ -11,8 +11,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,12 +59,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,8 +83,27 @@ import com.example.shared.LocalActiveLocale
 import com.example.shared.PingStatusChip
 import com.example.ui.theme.LocalRadarColors
 import com.example.ui.theme.pingMsColor
+import kotlin.math.PI
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.min
+import kotlin.math.tan
+
+private data class MapRegionPreset(
+  val id: String,
+  val labelRes: Int,
+  val centerLat: Double,
+  val centerLon: Double,
+  val targetZoom: Float
+)
+
+private val MAP_REGION_PRESETS = listOf(
+  MapRegionPreset("all", R.string.continent_all, 20.0, 0.0, 1.0f),
+  MapRegionPreset("me", R.string.continent_middle_east, 28.0, 48.0, 3.2f),
+  MapRegionPreset("eu", R.string.continent_europe, 50.0, 12.0, 3.3f),
+  MapRegionPreset("as", R.string.continent_asia, 26.0, 102.0, 2.3f),
+  MapRegionPreset("na", R.string.continent_north_america, 40.0, -96.0, 2.3f)
+)
 
 @Composable
 fun WorldMapScreen(
@@ -90,6 +116,7 @@ fun WorldMapScreen(
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
   val pops = uiState.allPops
+  val textMeasurer = rememberTextMeasurer()
 
   var selectedPopId by remember(pops) {
     mutableStateOf(uiState.bestPop?.pop?.id ?: pops.firstOrNull()?.pop?.id)
@@ -104,6 +131,7 @@ fun WorldMapScreen(
 
   var zoom by remember { mutableFloatStateOf(1f) }
   var pan by remember { mutableStateOf(Offset.Zero) }
+  var activePresetId by remember { mutableStateOf("all") }
   var canvasSize by remember { mutableStateOf(IntSize.Zero) }
   var showOriginMenu by remember { mutableStateOf(false) }
   var sheetDismissed by remember { mutableStateOf(false) }
@@ -127,6 +155,22 @@ fun WorldMapScreen(
     ),
     label = "pinPulse"
   )
+
+  fun focusRegion(preset: MapRegionPreset) {
+    activePresetId = preset.id
+    zoom = preset.targetZoom
+    if (preset.targetZoom <= 1.01f || canvasSize.width == 0 || canvasSize.height == 0) {
+      pan = Offset.Zero
+    } else {
+      pan = calculatePanToCenter(
+        lat = preset.centerLat,
+        lon = preset.centerLon,
+        width = canvasSize.width.toFloat(),
+        height = canvasSize.height.toFloat(),
+        zoom = preset.targetZoom
+      )
+    }
+  }
 
   CyberBackground(modifier = modifier, showParticles = false) {
     Column(
@@ -212,10 +256,7 @@ fun WorldMapScreen(
         Spacer(modifier = Modifier.weight(1f))
         if (zoom > 1.05f || pan != Offset.Zero) {
           IconButton(
-            onClick = {
-              zoom = 1f
-              pan = Offset.Zero
-            },
+            onClick = { focusRegion(MAP_REGION_PRESETS.first()) },
             modifier = Modifier.size(32.dp)
           ) {
             Icon(
@@ -228,13 +269,53 @@ fun WorldMapScreen(
         }
       }
 
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        MAP_REGION_PRESETS.forEach { preset ->
+          val isSelected = activePresetId == preset.id
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(50.dp))
+              .background(
+                if (isSelected) colors.accentCyan.copy(alpha = 0.20f) else colors.glassSurface
+              )
+              .border(
+                width = 1.dp,
+                color = if (isSelected) colors.accentCyan else colors.glassBorderStart,
+                shape = RoundedCornerShape(50.dp)
+              )
+              .clickable { focusRegion(preset) }
+              .padding(horizontal = 12.dp, vertical = 6.dp)
+          ) {
+            Text(
+              text = stringResource(preset.labelRes),
+              style = MaterialTheme.typography.labelMedium,
+              color = if (isSelected) colors.accentCyan else colors.textSecondary,
+              fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+            )
+          }
+        }
+      }
+
       Box(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
           .padding(horizontal = 12.dp, vertical = 6.dp)
           .clip(RoundedCornerShape(24.dp))
-          .background(colors.glassSurface)
+          .background(
+            Brush.verticalGradient(
+              listOf(
+                colors.bgGradient.first().copy(alpha = 0.94f),
+                colors.glassSurface
+              )
+            )
+          )
           .border(
             1.dp,
             Brush.linearGradient(listOf(colors.glassBorderStart, colors.glassBorderEnd)),
@@ -247,10 +328,14 @@ fun WorldMapScreen(
             .onSizeChanged { canvasSize = it }
             .pointerInput(Unit) {
               detectTransformGestures { _, panDelta, zoomDelta, _ ->
-                val newZoom = (zoom * zoomDelta).coerceIn(1f, 3.5f)
+                val newZoom = (zoom * zoomDelta).coerceIn(1f, 6f)
                 zoom = newZoom
-                val maxPanX = (canvasSize.width * (newZoom - 1f)) / 2f
-                val maxPanY = (canvasSize.height * (newZoom - 1f)) / 2f
+                activePresetId = if (newZoom <= 1.05f) "all" else ""
+                val w = canvasSize.width.toFloat()
+                val h = canvasSize.height.toFloat()
+                val (fitW, fitH) = fitMercatorSize(w, h)
+                val maxPanX = ((fitW * newZoom) * 0.5f).coerceAtLeast(0f)
+                val maxPanY = ((fitH * newZoom) * 0.5f).coerceAtLeast(0f)
                 pan = Offset(
                   x = (pan.x + panDelta.x).coerceIn(-maxPanX, maxPanX),
                   y = (pan.y + panDelta.y).coerceIn(-maxPanY, maxPanY)
@@ -258,49 +343,107 @@ fun WorldMapScreen(
               }
             }
             .pointerInput(pops, zoom, pan, canvasSize) {
-              detectTapGestures { tapOffset ->
-                if (canvasSize.width == 0 || canvasSize.height == 0) return@detectTapGestures
-                var bestMatch: SdrPopWithPing? = null
-                var bestDist = Float.MAX_VALUE
-                pops.forEach { item ->
-                  val pos = projectLatLon(
-                    lat = item.pop.lat,
-                    lon = item.pop.lon,
-                    width = canvasSize.width.toFloat(),
-                    height = canvasSize.height.toFloat(),
-                    zoom = zoom,
-                    pan = pan
-                  )
-                  val dist = hypot(pos.x - tapOffset.x, pos.y - tapOffset.y)
-                  if (dist < 44.dp.toPx() && dist < bestDist) {
-                    bestDist = dist
-                    bestMatch = item
+              detectTapGestures(
+                onDoubleTap = { tapOffset ->
+                  if (canvasSize.width == 0 || canvasSize.height == 0) return@detectTapGestures
+                  if (zoom > 1.5f) {
+                    focusRegion(MAP_REGION_PRESETS.first())
+                  } else {
+                    val prevZoom = zoom.coerceAtLeast(1f)
+                    val newZoom = 2.8f
+                    val w = canvasSize.width.toFloat()
+                    val h = canvasSize.height.toFloat()
+                    val cx = w / 2f
+                    val cy = h / 2f
+                    val (fitW, fitH) = fitMercatorSize(w, h)
+                    val maxPanX = ((fitW * newZoom) * 0.5f).coerceAtLeast(0f)
+                    val maxPanY = ((fitH * newZoom) * 0.5f).coerceAtLeast(0f)
+                    val scale = newZoom / prevZoom
+                    zoom = newZoom
+                    activePresetId = ""
+                    pan = Offset(
+                      x = ((pan.x - (tapOffset.x - cx)) * scale).coerceIn(-maxPanX, maxPanX),
+                      y = ((pan.y - (tapOffset.y - cy)) * scale).coerceIn(-maxPanY, maxPanY)
+                    )
+                  }
+                },
+                onTap = { tapOffset ->
+                  if (canvasSize.width == 0 || canvasSize.height == 0) return@detectTapGestures
+                  var bestMatch: SdrPopWithPing? = null
+                  var bestDist = Float.MAX_VALUE
+                  pops.forEach { item ->
+                    val pos = projectLatLon(
+                      lat = item.pop.lat,
+                      lon = item.pop.lon,
+                      width = canvasSize.width.toFloat(),
+                      height = canvasSize.height.toFloat(),
+                      zoom = zoom,
+                      pan = pan
+                    )
+                    val dist = hypot(pos.x - tapOffset.x, pos.y - tapOffset.y)
+                    if (dist < 44.dp.toPx() && dist < bestDist) {
+                      bestDist = dist
+                      bestMatch = item
+                    }
+                  }
+                  bestMatch?.let {
+                    selectedPopId = it.pop.id
+                    sheetDismissed = false
                   }
                 }
-                bestMatch?.let {
-                  selectedPopId = it.pop.id
-                  sheetDismissed = false
-                }
-              }
+              )
             }
             .testTag("world_map_canvas")
         ) {
           val w = size.width
           val h = size.height
 
-          val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.10f else 0.14f)
+          // Mercator coordinate graticule
+          val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.08f else 0.12f)
+          val majorGridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.16f else 0.22f)
           for (lonStep in -150..150 step 30) {
-            val p1 = projectLatLon(80.0, lonStep.toDouble(), w, h, zoom, pan)
-            val p2 = projectLatLon(-65.0, lonStep.toDouble(), w, h, zoom, pan)
-            drawLine(gridColor, p1, p2, strokeWidth = 1.dp.toPx())
+            val p1 = projectLatLon(MERCATOR_LAT_MAX, lonStep.toDouble(), w, h, zoom, pan)
+            val p2 = projectLatLon(MERCATOR_LAT_MIN, lonStep.toDouble(), w, h, zoom, pan)
+            drawLine(
+              color = if (lonStep == 0) majorGridColor else gridColor,
+              start = p1,
+              end = p2,
+              strokeWidth = (if (lonStep == 0) 1.1 else 0.8).dp.toPx()
+            )
           }
-          for (latStep in -60..75 step 30) {
+          for (latStep in -45..75 step 30) {
             val p1 = projectLatLon(latStep.toDouble(), -180.0, w, h, zoom, pan)
             val p2 = projectLatLon(latStep.toDouble(), 180.0, w, h, zoom, pan)
-            drawLine(gridColor, p1, p2, strokeWidth = 1.dp.toPx())
+            drawLine(
+              color = if (latStep == 0) majorGridColor else gridColor,
+              start = p1,
+              end = p2,
+              strokeWidth = (if (latStep == 0) 1.1 else 0.8).dp.toPx()
+            )
           }
+          // Equator line
+          val eqLeft = projectLatLon(0.0, -180.0, w, h, zoom, pan)
+          val eqRight = projectLatLon(0.0, 180.0, w, h, zoom, pan)
+          drawLine(
+            color = majorGridColor,
+            start = eqLeft,
+            end = eqRight,
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+          )
 
-          WORLD_CONTINENT_POLYGONS.forEach { polygon ->
+          // Detailed world continent & island vector polygons
+          val glowStroke = Stroke(
+            width = 3.2.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+          val crispStroke = Stroke(
+            width = 1.15.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+          )
+          WorldAtlasData.LANDMASS_POLYGONS.forEach { polygon ->
             val path = Path()
             polygon.forEachIndexed { idx, (lat, lon) ->
               val pt = projectLatLon(lat, lon, w, h, zoom, pan)
@@ -308,9 +451,36 @@ fun WorldMapScreen(
             }
             path.close()
             drawPath(path, color = colors.mapLandFill)
-            drawPath(path, color = colors.mapLandStroke, style = Stroke(width = 1.1.dp.toPx()))
+            drawPath(
+              path,
+              color = colors.accentCyan.copy(alpha = 0.18f),
+              style = glowStroke
+            )
+            drawPath(
+              path,
+              color = colors.mapLandStroke.copy(alpha = if (colors.isDark) 0.75f else 0.85f),
+              style = crispStroke
+            )
           }
 
+          // Inland seas (Black Sea, Caspian Sea) for unmistakable Middle East & Eurasia geography
+          val seaFill = colors.bgGradient.first().copy(alpha = 0.96f)
+          WorldAtlasData.INLAND_SEA_CUTOUTS.forEach { polygon ->
+            val path = Path()
+            polygon.forEachIndexed { idx, (lat, lon) ->
+              val pt = projectLatLon(lat, lon, w, h, zoom, pan)
+              if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+            }
+            path.close()
+            drawPath(path, color = seaFill)
+            drawPath(
+              path,
+              color = colors.mapLandStroke.copy(alpha = if (colors.isDark) 0.75f else 0.85f),
+              style = crispStroke
+            )
+          }
+
+          // Animated routing arc from Origin POP to Selected POP
           if (originPop != null && selectedPop != null && originPop.pop.id != selectedPop.pop.id) {
             val startPt = projectLatLon(originPop.pop.lat, originPop.pop.lon, w, h, zoom, pan)
             val endPt = projectLatLon(selectedPop.pop.lat, selectedPop.pop.lon, w, h, zoom, pan)
@@ -340,11 +510,12 @@ fun WorldMapScreen(
             )
             drawCircle(
               color = colors.accentPurple,
-              radius = 6.dp.toPx(),
+              radius = 5.5.dp.toPx(),
               center = startPt
             )
           }
 
+          // Valve SDR POP pins plotted at exact Mercator lat/lon
           pops.forEach { item ->
             val pt = projectLatLon(item.pop.lat, item.pop.lon, w, h, zoom, pan)
             val ping = item.pingResult?.avgPingMs
@@ -355,28 +526,28 @@ fun WorldMapScreen(
             }
             val isSelected = item.pop.id == selectedPop?.pop?.id
             val baseRadius = when {
-              ping == null -> 5.5.dp.toPx()
-              ping <= 40 -> 8.dp.toPx()
-              ping <= 80 -> 7.dp.toPx()
-              ping <= 120 -> 6.dp.toPx()
-              else -> 5.5.dp.toPx()
+              ping == null -> 4.8.dp.toPx()
+              ping <= 40 -> 7.dp.toPx()
+              ping <= 80 -> 6.2.dp.toPx()
+              ping <= 120 -> 5.4.dp.toPx()
+              else -> 4.8.dp.toPx()
             }
 
             if (isSelected) {
               drawCircle(
-                color = pinColor.copy(alpha = 0.28f),
-                radius = baseRadius * pulseRadius * 1.4f,
+                color = pinColor.copy(alpha = 0.30f),
+                radius = baseRadius * pulseRadius * 1.45f,
                 center = pt
               )
               drawCircle(
                 color = Color.White,
-                radius = baseRadius + 2.5.dp.toPx(),
+                radius = baseRadius + 2.2.dp.toPx(),
                 center = pt,
                 style = Stroke(width = 1.6.dp.toPx())
               )
             } else {
               drawCircle(
-                color = pinColor.copy(alpha = 0.25f),
+                color = pinColor.copy(alpha = 0.24f),
                 radius = baseRadius * 1.65f,
                 center = pt
               )
@@ -387,6 +558,28 @@ fun WorldMapScreen(
               radius = baseRadius,
               center = pt
             )
+
+            if (isSelected || zoom >= 2.1f) {
+              val label = item.pop.id.uppercase()
+              val measured = textMeasurer.measure(
+                text = label,
+                style = TextStyle(
+                  fontSize = if (isSelected) 10.sp else 8.5.sp,
+                  fontWeight = FontWeight.Bold
+                )
+              )
+              val labelOffset = Offset(
+                x = pt.x + baseRadius + 4.dp.toPx(),
+                y = pt.y - measured.size.height / 2f
+              )
+              if (labelOffset.x + measured.size.width <= w && labelOffset.y >= 0f && labelOffset.y + measured.size.height <= h) {
+                drawText(
+                  textLayoutResult = measured,
+                  color = if (isSelected) Color.White else colors.textPrimary.copy(alpha = 0.9f),
+                  topLeft = labelOffset
+                )
+              }
+            }
           }
         }
 
@@ -552,6 +745,60 @@ private fun LegendItem(color: Color, label: String) {
   }
 }
 
+private const val MERCATOR_LAT_MIN = -58.0
+private const val MERCATOR_LAT_MAX = 78.0
+
+private fun mercatorY(latDeg: Double): Double {
+  val clamped = latDeg.coerceIn(MERCATOR_LAT_MIN, MERCATOR_LAT_MAX)
+  val rad = Math.toRadians(clamped)
+  return ln(tan(PI / 4.0 + rad / 2.0))
+}
+
+private val MERC_Y_MAX = mercatorY(MERCATOR_LAT_MAX)
+private val MERC_Y_MIN = mercatorY(MERCATOR_LAT_MIN)
+private val MERC_Y_SPAN = MERC_Y_MAX - MERC_Y_MIN
+private val MERCATOR_ASPECT = ((2.0 * PI) / MERC_Y_SPAN).toFloat()
+
+private fun fitMercatorSize(width: Float, height: Float): Pair<Float, Float> {
+  if (width <= 0f || height <= 0f) return 0f to 0f
+  val fitW = min(width, height * MERCATOR_ASPECT)
+  val fitH = fitW / MERCATOR_ASPECT
+  return fitW to fitH
+}
+
+private fun baseMercatorPoint(
+  lat: Double,
+  lon: Double,
+  width: Float,
+  height: Float
+): Offset {
+  val (fitW, fitH) = fitMercatorSize(width, height)
+  val mapLeft = (width - fitW) / 2f
+  val mapTop = (height - fitH) / 2f
+  val normX = ((lon.coerceIn(-180.0, 180.0) + 180.0) / 360.0).toFloat()
+  val normY = ((MERC_Y_MAX - mercatorY(lat)) / MERC_Y_SPAN).toFloat()
+  return Offset(
+    x = mapLeft + normX * fitW,
+    y = mapTop + normY * fitH
+  )
+}
+
+private fun calculatePanToCenter(
+  lat: Double,
+  lon: Double,
+  width: Float,
+  height: Float,
+  zoom: Float
+): Offset {
+  val base = baseMercatorPoint(lat, lon, width, height)
+  val cx = width / 2f
+  val cy = height / 2f
+  return Offset(
+    x = -(base.x - cx) * zoom,
+    y = -(base.y - cy) * zoom
+  )
+}
+
 private fun projectLatLon(
   lat: Double,
   lon: Double,
@@ -560,58 +807,11 @@ private fun projectLatLon(
   zoom: Float,
   pan: Offset
 ): Offset {
-  val baseX = ((lon.toFloat() + 180f) / 360f) * width
-  val clampedLat = lat.coerceIn(-65.0, 80.0).toFloat()
-  val baseY = ((80f - clampedLat) / 145f) * height
+  val base = baseMercatorPoint(lat, lon, width, height)
   val cx = width / 2f
   val cy = height / 2f
   return Offset(
-    x = cx + (baseX - cx) * zoom + pan.x,
-    y = cy + (baseY - cy) * zoom + pan.y
+    x = cx + (base.x - cx) * zoom + pan.x,
+    y = cy + (base.y - cy) * zoom + pan.y
   )
 }
-
-private val WORLD_CONTINENT_POLYGONS: List<List<Pair<Double, Double>>> = listOf(
-  listOf(
-    70.0 to -162.0, 71.0 to -130.0, 62.0 to -94.0, 52.0 to -56.0,
-    43.0 to -66.0, 30.0 to -81.0, 25.0 to -80.0, 29.0 to -90.0,
-    20.0 to -96.0, 15.0 to -85.0, 9.0 to -79.0, 18.0 to -104.0,
-    32.0 to -117.0, 48.0 to -125.0, 60.0 to -148.0
-  ),
-  listOf(
-    11.0 to -74.0, 10.0 to -62.0, -5.0 to -35.0, -23.0 to -42.0,
-    -35.0 to -57.0, -54.0 to -68.0, -42.0 to -74.0, -18.0 to -71.0,
-    -2.0 to -80.0
-  ),
-  listOf(
-    81.0 to -35.0, 76.0 to -18.0, 60.0 to -44.0, 70.0 to -55.0, 78.0 to -68.0
-  ),
-  listOf(
-    36.0 to -9.0, 43.0 to -9.0, 48.0 to -5.0, 51.0 to 2.0,
-    58.0 to 5.0, 70.0 to 20.0, 69.0 to 32.0, 60.0 to 30.0,
-    54.0 to 28.0, 46.0 to 30.0, 41.0 to 29.0, 38.0 to 24.0,
-    41.0 to 16.0, 44.0 to 8.0, 38.0 to -1.0
-  ),
-  listOf(
-    58.5 to -5.0, 57.0 to -2.0, 51.0 to 1.5, 50.0 to -5.5, 54.5 to -6.0
-  ),
-  listOf(
-    36.0 to -6.0, 37.0 to 10.0, 31.0 to 32.0, 15.0 to 41.0,
-    11.0 to 51.0, -4.0 to 40.0, -26.0 to 33.0, -34.0 to 18.0,
-    -15.0 to 12.0, 4.0 to 9.0, 5.0 to -8.0, 15.0 to -17.0
-  ),
-  listOf(
-    41.0 to 29.0, 42.0 to 42.0, 55.0 to 60.0, 68.0 to 70.0,
-    72.0 to 120.0, 66.0 to 170.0, 52.0 to 141.0, 40.0 to 129.0,
-    31.0 to 122.0, 22.0 to 114.0, 12.0 to 109.0, 2.0 to 103.0,
-    15.0 to 97.0, 22.0 to 90.0, 8.0 to 77.0, 23.0 to 68.0,
-    25.0 to 56.0, 13.0 to 44.0, 29.0 to 35.0, 36.0 to 36.0
-  ),
-  listOf(
-    45.0 to 142.0, 40.0 to 142.0, 34.0 to 136.0, 32.0 to 130.0, 38.0 to 139.0
-  ),
-  listOf(
-    -12.0 to 130.0, -14.0 to 144.0, -28.0 to 153.0, -38.0 to 147.0,
-    -35.0 to 136.0, -33.0 to 115.0, -20.0 to 118.0
-  )
-)
