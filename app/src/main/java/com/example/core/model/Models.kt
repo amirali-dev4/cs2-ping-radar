@@ -85,11 +85,25 @@ data class SdrPop(
   fun localizedDisplayTitle(isPersian: Boolean): String {
     val popName = if (isPersian) nameFa.ifBlank { name } else name
     val popRegion = if (isPersian) regionFa.ifBlank { region } else region
-    return if (popRegion.isBlank() || popRegion.equals(popName, ignoreCase = true)) {
-      popName
-    } else {
-      "$popName ($popRegion)"
+    if (popRegion.isBlank() || popRegion.equals(popName, ignoreCase = true)) {
+      return popName
     }
+    if (containsRegionAlready(popName, popRegion)) {
+      return popName
+    }
+    // If localized Persian name fell back to English desc, check English region too.
+    if (isPersian && popName.equals(name, ignoreCase = true) && region.isNotBlank() &&
+      containsRegionAlready(popName, region)
+    ) {
+      return popName
+    }
+    // Never append fallback "(Global)" / "(جهانی)" if POP name already includes a parenthetical tag.
+    if ((region.equals("Global", ignoreCase = true) || popRegion == "جهانی") &&
+      popName.contains('(') && popName.contains(')')
+    ) {
+      return popName
+    }
+    return "$popName ($popRegion)"
   }
 
   fun localizedName(isPersian: Boolean): String =
@@ -97,6 +111,37 @@ data class SdrPop(
 
   fun localizedRegion(isPersian: Boolean): String =
     if (isPersian) regionFa.ifBlank { region } else region
+
+  companion object {
+    private val REGION_ALIASES: List<Set<String>> = listOf(
+      setOf("uk", "united kingdom", "great britain", "england"),
+      setOf("usa", "us", "united states", "united states of america"),
+      setOf("uae", "united arab emirates"),
+      setOf("south korea", "korea", "republic of korea"),
+      setOf("czechia", "czech republic"),
+      setOf("hong kong", "hong kong sar"),
+      setOf("netherlands", "the netherlands", "holland")
+    )
+
+    private fun containsRegionAlready(popName: String, regionText: String): Boolean {
+      val trimmedRegion = regionText.trim()
+      if (trimmedRegion.isEmpty()) return false
+      val wordOrParenRegex = Regex(
+        pattern = "(?:\\(|\\b)${Regex.escape(trimmedRegion)}(?:\\)|\\b)",
+        option = RegexOption.IGNORE_CASE
+      )
+      if (wordOrParenRegex.containsMatchIn(popName)) return true
+
+      val lowerRegion = trimmedRegion.lowercase()
+      val aliases = REGION_ALIASES.firstOrNull { lowerRegion in it } ?: return false
+      return aliases.any { alias ->
+        Regex(
+          pattern = "(?:\\(|\\b)${Regex.escape(alias)}(?:\\)|\\b)",
+          option = RegexOption.IGNORE_CASE
+        ).containsMatchIn(popName)
+      }
+    }
+  }
 }
 
 data class PingResult(

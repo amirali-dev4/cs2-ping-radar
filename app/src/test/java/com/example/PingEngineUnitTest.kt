@@ -283,4 +283,55 @@ class PingEngineUnitTest {
       }
     }
   }
+
+  @Test
+  fun `SdrPop localizedDisplayTitle never duplicates country name`() {
+    val stockholm = samplePop("sto2").copy(
+      name = "Stockholm - Bromma (Sweden)",
+      region = "Sweden",
+      nameFa = "استکهلم (بروما)",
+      regionFa = "سوئد"
+    )
+    val frankfurt = samplePop("fra").copy(
+      name = "Frankfurt (Germany)",
+      region = "Germany",
+      nameFa = "فرانکفورت",
+      regionFa = "آلمان"
+    )
+    val london = samplePop("lhr").copy(
+      name = "London (United Kingdom)",
+      region = "UK",
+      nameFa = "لندن",
+      regionFa = "بریتانیا"
+    )
+    val uncatalogued = samplePop("mil").copy(
+      name = "Milan (Italy)",
+      region = "Global",
+      nameFa = "Milan (Italy)",
+      regionFa = "جهانی"
+    )
+
+    assertEquals("Stockholm - Bromma (Sweden)", stockholm.localizedDisplayTitle(isPersian = false))
+    assertEquals("استکهلم (بروما) (سوئد)", stockholm.localizedDisplayTitle(isPersian = true))
+    assertEquals("Frankfurt (Germany)", frankfurt.localizedDisplayTitle(isPersian = false))
+    assertEquals("فرانکفورت (آلمان)", frankfurt.localizedDisplayTitle(isPersian = true))
+    assertEquals("London (United Kingdom)", london.localizedDisplayTitle(isPersian = false))
+    assertEquals("Milan (Italy)", uncatalogued.localizedDisplayTitle(isPersian = false))
+    assertEquals("Milan (Italy)", uncatalogued.localizedDisplayTitle(isPersian = true))
+  }
+
+  @Test
+  fun `calculateStabilityScore gives 90 plus for 1 to 2ms jitter and drops on loss or high jitter`() {
+    val lowJitterLowPing = PingEngine.calculateStabilityScore(avgPingMs = 35, jitterMs = 1, packetLossPercent = 0)
+    val lowJitterHighPing = PingEngine.calculateStabilityScore(avgPingMs = 280, jitterMs = 2, packetLossPercent = 0)
+    val mildJitter = PingEngine.calculateStabilityScore(avgPingMs = 120, jitterMs = 8, packetLossPercent = 0)
+    val highJitter = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 25, packetLossPercent = 0)
+    val withLoss = PingEngine.calculateStabilityScore(avgPingMs = 50, jitterMs = 2, packetLossPercent = 33)
+
+    assertTrue("Expected 90+ for 1ms jitter, got $lowJitterLowPing", lowJitterLowPing >= 95)
+    assertTrue("Expected 90+ for 2ms jitter even at 280ms ping, got $lowJitterHighPing", lowJitterHighPing >= 90)
+    assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 80..92)
+    assertTrue("Expected significant drop for 25ms jitter, got $highJitter", highJitter <= 55)
+    assertTrue("Expected significant drop for 33% packet loss, got $withLoss", withLoss <= 50)
+  }
 }

@@ -213,10 +213,15 @@ class PingEngine(
     }
 
     fun calculateStabilityScore(avgPingMs: Int, jitterMs: Int, packetLossPercent: Int): Int {
-      val lossPenalty = packetLossPercent * 1.4
-      val jitterPenalty = jitterMs * 1.2
-      val latencyPenalty = ((avgPingMs - 30).coerceAtLeast(0)) * 0.25
-      return (100.0 - lossPenalty - jitterPenalty - latencyPenalty).roundToInt().coerceIn(5, 100)
+      val safeLoss = packetLossPercent.coerceIn(0, 100)
+      val safeJitter = jitterMs.coerceAtLeast(0)
+      val lossPenalty = safeLoss * 1.6
+      val jitterPenalty = if (safeJitter <= 10) {
+        safeJitter * 1.5
+      } else {
+        15.0 + (safeJitter - 10) * 2.5
+      }
+      return (100.0 - lossPenalty - jitterPenalty).roundToInt().coerceIn(5, 100)
     }
   }
 }
