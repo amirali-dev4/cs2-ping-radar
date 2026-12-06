@@ -42,8 +42,8 @@ class PingEngine(
     pop: SdrPop,
     nowMillis: Long = System.currentTimeMillis()
   ): PingResult = withContext(ioDispatcher) {
-    val relay = pop.primaryRelay
-    if (relay == null) {
+    val relays = pop.relays
+    if (relays.isEmpty()) {
       return@withContext PingResult(
         popId = pop.id,
         testedIp = "",
@@ -59,11 +59,42 @@ class PingEngine(
 
     val samples = ArrayList<Int>(samplesPerPop)
     var failures = 0
+    var activeRelay = relays.first()
 
-    repeat(samplesPerPop) {
+    val firstRtt = prober.probeUdpOnce(
+      ip = activeRelay.ip,
+      port = activeRelay.port,
+      timeoutMs = timeoutMs
+    )
+    if (firstRtt != null) {
+      samples.add(firstRtt)
+    } else if (relays.size > 1) {
+      var fallbackRtt: Int? = null
+      for (candidate in relays.drop(1).take(MAX_RELAY_FALLBACKS)) {
+        val rtt = prober.probeUdpOnce(
+          ip = candidate.ip,
+          port = candidate.port,
+          timeoutMs = timeoutMs
+        )
+        if (rtt != null) {
+          activeRelay = candidate
+          fallbackRtt = rtt
+          break
+        }
+      }
+      if (fallbackRtt != null) {
+        samples.add(fallbackRtt)
+      } else {
+        failures++
+      }
+    } else {
+      failures++
+    }
+
+    repeat((samplesPerPop - 1).coerceAtLeast(0)) {
       val rtt = prober.probeUdpOnce(
-        ip = relay.ip,
-        port = relay.port,
+        ip = activeRelay.ip,
+        port = activeRelay.port,
         timeoutMs = timeoutMs
       )
       if (rtt != null) {
@@ -75,8 +106,8 @@ class PingEngine(
 
     computeResult(
       popId = pop.id,
-      testedIp = relay.ip,
-      testedPort = relay.port,
+      testedIp = activeRelay.ip,
+      testedPort = activeRelay.port,
       samples = samples,
       totalSamples = samplesPerPop,
       failureCount = failures,
@@ -123,6 +154,7 @@ class PingEngine(
     const val DEFAULT_SAMPLES = 3
     const val DEFAULT_TIMEOUT_MS = 2000
     const val DEFAULT_CONCURRENCY = 6
+    const val MAX_RELAY_FALLBACKS = 2
 
     fun computeResult(
       popId: String,

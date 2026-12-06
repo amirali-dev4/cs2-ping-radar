@@ -20,20 +20,34 @@ object SdrPopMapper {
     val lon: Double
   )
 
+  private val IPV4_REGEX =
+    Regex("^((25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(25[0-5]|2[0-4]\\d|[01]?\\d\\d?)$")
+
+  private val PARTNER_KEYWORDS = listOf("alibaba", "tencent", "perfect world")
+
   fun mapResponse(response: SdrConfigResponseDto): List<SdrPop> {
     return response.pops.entries.mapNotNull { (key, dto) ->
+      val cleanKey = key.trim().lowercase()
+      val rawDesc = dto.desc?.trim().orEmpty()
+
+      // Exclude partner-only POPs (e.g., Perfect World / Alibaba Cloud Beijing with partners > 0)
+      if ((dto.partners ?: 0) > 0) return@mapNotNull null
+      if (cleanKey.startsWith("pw")) return@mapNotNull null
+      val lowerDesc = rawDesc.lowercase()
+      if (PARTNER_KEYWORDS.any { it in lowerDesc }) return@mapNotNull null
+
+      // Strictly extract official relays from the POP's "relays" array
       val relays = dto.relays.orEmpty().mapNotNull { relayDto ->
         val ip = relayDto.ipv4?.trim().orEmpty()
-        if (ip.isEmpty()) return@mapNotNull null
+        if (!IPV4_REGEX.matches(ip)) return@mapNotNull null
         val port = relayDto.portRange?.firstOrNull()?.takeIf { it in 1..65535 }
           ?: relayDto.port?.takeIf { it in 1..65535 }
-          ?: 27015
+          ?: return@mapNotNull null
         SdrRelay(ip = ip, port = port)
       }
       if (relays.isEmpty()) return@mapNotNull null
 
-      val cleanKey = key.trim().lowercase()
-      val desc = dto.desc?.trim().takeIf { !it.isNullOrBlank() } ?: cleanKey.uppercase()
+      val desc = rawDesc.ifBlank { cleanKey.uppercase() }
       val meta = POP_CATALOG[cleanKey] ?: inferMetaFromDesc(cleanKey, desc)
 
       // Valve's "geo" array is [longitude, latitude]
@@ -125,13 +139,6 @@ object SdrPopMapper {
     "osa" to PopGeoMeta("Japan", "اوساکا", "ژاپن", Continent.ASIA, "🇯🇵", 34.6937, 135.5023),
     "seo" to PopGeoMeta("South Korea", "سئول", "کره جنوبی", Continent.ASIA, "🇰🇷", 37.5665, 126.9780),
     "hkg" to PopGeoMeta("Hong Kong", "هنگ‌کنگ", "هنگ‌کنگ", Continent.ASIA, "🇭🇰", 22.3193, 114.1694),
-    "sha" to PopGeoMeta("China", "شانگهای", "چین", Continent.ASIA, "🇨🇳", 31.2304, 121.4737),
-    "tsn" to PopGeoMeta("China", "تیانجین", "چین", Continent.ASIA, "🇨🇳", 39.3434, 117.3616),
-    "can" to PopGeoMeta("China", "گوانگژو", "چین", Continent.ASIA, "🇨🇳", 23.1291, 113.2644),
-    "pwg" to PopGeoMeta("China", "گوانگژو (پرفکت ورلد)", "چین", Continent.ASIA, "🇨🇳", 23.1291, 113.2644),
-    "pwt" to PopGeoMeta("China", "تیانجین (پرفکت ورلد)", "چین", Continent.ASIA, "🇨🇳", 39.3434, 117.3616),
-    "pwu" to PopGeoMeta("China", "ووهان (پرفکت ورلد)", "چین", Continent.ASIA, "🇨🇳", 30.5928, 114.3055),
-    "pwj" to PopGeoMeta("China", "تای‌یوان (پرفکت ورلد)", "چین", Continent.ASIA, "🇨🇳", 37.8706, 112.5489),
     "gru" to PopGeoMeta("Brazil", "سائوپائولو", "برزیل", Continent.SOUTH_AMERICA, "🇧🇷", -23.5505, -46.6333),
     "eze" to PopGeoMeta("Argentina", "بوئنوس آیرس", "آرژانتین", Continent.SOUTH_AMERICA, "🇦🇷", -34.6037, -58.3816),
     "scl" to PopGeoMeta("Chile", "سانتیاگو", "شیلی", Continent.SOUTH_AMERICA, "🇨🇱", -33.4489, -70.6693),

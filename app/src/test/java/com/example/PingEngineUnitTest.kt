@@ -5,6 +5,7 @@ import com.example.core.model.PingStatus
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrRelay
 import com.example.core.network.PingEngine
+import com.example.core.network.RealUdpProber
 import com.example.core.network.ScanEvent
 import com.example.core.network.SdrConfigResponseDto
 import com.example.core.network.SdrNetworkModule
@@ -14,7 +15,9 @@ import com.example.core.util.NumberFormatter
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,7 +39,7 @@ class PingEngineUnitTest {
   )
 
   @Test
-  fun `SdrPopMapper parses Steam GetSDRConfig JSON and filters partner-only POPs without relays`() {
+  fun `SdrPopMapper parses Steam GetSDRConfig JSON and excludes partner POPs like Alibaba Cloud Beijing`() {
     val rawJson = """
       {
         "revision": 123456,
@@ -55,6 +58,21 @@ class PingEngineUnitTest {
               { "ipv4": "155.133.248.34", "port_range": [27020, 27050] }
             ]
           },
+          "bjs": {
+            "desc": "Alibaba Cloud Beijing",
+            "geo": [116.4074, 39.9042],
+            "partners": 2,
+            "relays": [
+              { "ipv4": "39.156.182.1", "port_range": [27015, 27068] }
+            ]
+          },
+          "pwt": {
+            "desc": "Tianjin",
+            "geo": [117.3616, 39.3434],
+            "relays": [
+              { "ipv4": "111.11.11.11", "port_range": [27015, 27068] }
+            ]
+          },
           "empty_pop": {
             "desc": "PartnerOnly",
             "partners": 1,
@@ -70,6 +88,7 @@ class PingEngineUnitTest {
 
     val pops = SdrPopMapper.mapResponse(dto!!)
     assertEquals(2, pops.size)
+    assertFalse(pops.any { it.id == "bjs" || it.id == "pwt" || it.name.contains("Alibaba", ignoreCase = true) })
 
     val dubai = pops.first { it.id == "dxb" }
     assertEquals("Dubai (UAE)", dubai.localizedDisplayTitle(isPersian = false))
@@ -81,6 +100,20 @@ class PingEngineUnitTest {
 
     val fra = pops.first { it.id == "fra" }
     assertEquals(27020, fra.primaryRelay?.port)
+  }
+
+  @Test
+  fun `RealUdpProber sends valid Source Engine A2S_INFO payload`() {
+    val expected = byteArrayOf(
+      0xFF.toByte(),
+      0xFF.toByte(),
+      0xFF.toByte(),
+      0xFF.toByte(),
+      0x54.toByte()
+    ) + "Source Engine Query\u0000".toByteArray(Charsets.US_ASCII)
+
+    assertArrayEquals(expected, RealUdpProber.A2S_INFO_PAYLOAD)
+    assertEquals(25, RealUdpProber.A2S_INFO_PAYLOAD.size)
   }
 
   @Test
@@ -106,6 +139,30 @@ class PingEngineUnitTest {
     assertEquals(0, result.packetLossPercent)
     assertEquals(PingStatus.OPTIMAL, result.status)
     assertTrue(result.stabilityScore in 70..100)
+  }
+
+  @Test
+  fun `probePop falls back to backup relay when primary relay times out`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val popWithBackup = samplePop().copy(
+      relays = listOf(
+        SdrRelay("155.133.248.34", 27015),
+        SdrRelay("155.133.248.35", 27020)
+      )
+    )
+    val fakeProber = object : UdpProber {
+      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
+        if (ip == "155.133.248.35") 45 else null
+    }
+
+    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
+    val result = engine.probePop(popWithBackup, nowMillis = 1000L)
+
+    assertEquals("155.133.248.35", result.testedIp)
+    assertEquals(27020, result.testedPort)
+    assertEquals(45, result.avgPingMs)
+    assertEquals(0, result.packetLossPercent)
+    assertEquals(PingStatus.GOOD, result.status)
   }
 
   @Test

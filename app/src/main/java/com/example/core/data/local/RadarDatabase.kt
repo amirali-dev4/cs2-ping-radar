@@ -182,7 +182,7 @@ interface RadarDao {
 
 @Database(
   entities = [SdrPopEntity::class, CachedPingEntity::class, PingHistoryEntity::class],
-  version = 2,
+  version = 3,
   exportSchema = false
 )
 abstract class RadarDatabase : RoomDatabase() {

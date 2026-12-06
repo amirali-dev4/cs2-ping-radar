@@ -14,8 +14,9 @@ import java.net.SocketTimeoutException
  */
 interface UdpProber {
   /**
-   * Sends an empty UDP packet to [ip]:[port] using a DatagramSocket with [timeoutMs].
-   * Returns round-trip latency in milliseconds (>= 1), or null on timeout/unreachable.
+   * Sends a UDP Source Engine A2S_INFO query packet to [ip]:[port] using a DatagramSocket
+   * with [timeoutMs]. Returns round-trip latency in milliseconds (>= 1) on UDP reply or
+   * ICMP PortUnreachableException, or null on timeout/error.
    */
   suspend fun probeUdpOnce(
     ip: String,
@@ -26,8 +27,8 @@ interface UdpProber {
 
 /**
  * Real Android UDP DatagramSocket prober targeting official Valve SDR relay IPs and Ports.
- * Sends an empty UDP packet with a 2-second timeout and measures RTT from send to response
- * or ICMP PortUnreachableException.
+ * Sends a valid Source Engine A2S_INFO query payload with a 2-second timeout and measures
+ * RTT from send to UDP response or ICMP PortUnreachableException.
  */
 class RealUdpProber : UdpProber {
 
@@ -42,26 +43,35 @@ class RealUdpProber : UdpProber {
       return null
     }
 
-    val startNs = System.nanoTime()
+    var startNs = System.nanoTime()
     return try {
       DatagramSocket().use { socket ->
         socket.soTimeout = timeoutMs
         socket.connect(address, port)
 
-        // Send empty UDP packet to the SDR relay IP & Port
-        val emptyPayload = ByteArray(0)
-        val outPacket = DatagramPacket(emptyPayload, 0, address, port)
-        socket.send(outPacket)
-
-        val recvBuffer = ByteArray(512)
+        val outPacket = DatagramPacket(A2S_INFO_PAYLOAD, A2S_INFO_PAYLOAD.size)
+        val recvBuffer = ByteArray(1024)
         val inPacket = DatagramPacket(recvBuffer, recvBuffer.size)
+
+        startNs = System.nanoTime()
+        socket.send(outPacket)
         socket.receive(inPacket)
       }
       elapsedMs(startNs)
     } catch (_: PortUnreachableException) {
-      // Host/router responded with ICMP Port Unreachable -> measures real network RTT.
+      // Host/OS responded with ICMP Port Unreachable -> valid real network RTT measurement.
       val ms = elapsedMs(startNs)
       if (ms < timeoutMs) ms else null
+    } catch (e: java.net.SocketException) {
+      val isPortUnreachable = e.cause is PortUnreachableException ||
+        e.message?.contains("ECONNREFUSED", ignoreCase = true) == true ||
+        e.message?.contains("unreachable", ignoreCase = true) == true
+      if (isPortUnreachable) {
+        val ms = elapsedMs(startNs)
+        if (ms < timeoutMs) ms else null
+      } else {
+        null
+      }
     } catch (_: SocketTimeoutException) {
       null
     } catch (_: Exception) {
@@ -72,6 +82,18 @@ class RealUdpProber : UdpProber {
   private fun elapsedMs(startNs: Long): Int {
     val diffMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt()
     return diffMs.coerceAtLeast(1)
+  }
+
+  companion object {
+    // Standard Valve Source Engine A2S_INFO query: 0xFFFFFFFF + 'T' + "Source Engine Query\0"
+    val A2S_INFO_PAYLOAD: ByteArray =
+      byteArrayOf(
+        0xFF.toByte(),
+        0xFF.toByte(),
+        0xFF.toByte(),
+        0xFF.toByte(),
+        0x54.toByte()
+      ) + "Source Engine Query\u0000".toByteArray(Charsets.US_ASCII)
   }
 }
 
