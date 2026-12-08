@@ -7,6 +7,7 @@ import com.example.core.model.StressSample
 import com.example.core.model.StressTestUiState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -242,7 +243,7 @@ class PingEngine(
           isRunning = !finished,
           elapsedSec = sec,
           totalSec = totalSec,
-          samples = samples.toList(),
+          samples = samples.toImmutableList(),
           minPingMs = min,
           avgPingMs = avg,
           maxPingMs = max,

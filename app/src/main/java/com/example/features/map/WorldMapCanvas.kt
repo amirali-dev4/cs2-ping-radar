@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -16,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -48,13 +50,18 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.SdrPopWithPing
+import com.example.shared.preferredHighFrameRate
 import com.example.ui.theme.LocalRadarColors
 import com.example.ui.theme.RadarExtendedColors
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlin.math.abs
 import kotlin.math.hypot
 
 private val TURQUOISE_DARK = Color(0xFF00F5D4)
 private val TURQUOISE_LIGHT = Color(0xFF00897B)
+private const val ARC_DASH_PERIOD = 28f
+private const val ARC_DASH_STEPS = 112
 
 fun mapPinColor(item: SdrPopWithPing, colors: RadarExtendedColors): Color {
   val ping = item.pingResult?.avgPingMs
@@ -102,15 +109,29 @@ private data class CachedOverlayLayout(
   val labels: List<CachedLabelPlacement>
 )
 
+private class CachedArcRenderAssets(
+  val arc: CachedArcGeometry,
+  val outerGlowColor: Color,
+  val haloBrush: Brush,
+  val coreBrush: Brush,
+  val dashColor: Color,
+  val outerStroke: Stroke,
+  val haloStroke: Stroke,
+  val coreStroke: Stroke,
+  val particleCount: Int,
+  val particleGlowRadius: Float,
+  val particleCoreRadius: Float
+)
+
 @Composable
 fun EqualEarthMapCanvas(
   staticPaths: StaticWorldPaths?,
-  geoFeatures: List<GeoProjectedFeature>,
-  popNodes: List<MapPopNode>,
+  geoFeatures: ImmutableList<GeoProjectedFeature>,
+  popNodes: ImmutableList<MapPopNode>,
   originLat: Double,
   originLon: Double,
-  zoom: Float,
-  pan: Offset,
+  zoomProvider: () -> Float,
+  panProvider: () -> Offset,
   canvasSize: IntSize,
   selectedPopId: String?,
   onCanvasSizeChanged: (IntSize) -> Unit,
@@ -124,13 +145,16 @@ fun EqualEarthMapCanvas(
     onTransformGesture(panChange, zoomChange)
   }
   val blitTimingHolder = remember { BlitTimingHolder() }
+  val currentZoomProvider by rememberUpdatedState(zoomProvider)
+  val currentPanProvider by rememberUpdatedState(panProvider)
 
   Box(
     modifier = modifier
       .fillMaxSize()
+      .preferredHighFrameRate()
       .onSizeChanged(onCanvasSizeChanged)
       .transformable(state = transformState)
-      .pointerInput(popNodes, zoom, pan, selectedPopId) {
+      .pointerInput(popNodes, selectedPopId) {
         detectTapGestures(
           onDoubleTap = onDoubleTap,
           onTap = { tapOffset ->
@@ -142,8 +166,8 @@ fun EqualEarthMapCanvas(
               nodes = popNodes,
               width = w,
               height = h,
-              zoom = zoom,
-              pan = pan,
+              zoom = currentZoomProvider(),
+              pan = currentPanProvider(),
               baseClusterRadiusPx = 28.dp.toPx(),
               selectedPopId = selectedPopId
             )
@@ -172,24 +196,24 @@ fun EqualEarthMapCanvas(
       }
       .testTag("world_map_canvas")
   ) {
-    // Layer 1: Offscreen ImageBitmap-cached Equal Earth globe + continents + neon shadows/glows.
-    // Rebuilds only when background-built paths, viewport zoom/pan, or theme changes (0ms on animation ticks).
+    // Layer 1: drawWithCache-backed Equal Earth globe + continents + neon shadows/glows.
+    // Rebuilds overview bitmap & shaders ONLY on path/size/theme change (0 allocations on pan/zoom).
     StaticEqualEarthMapLayer(
       staticPaths = staticPaths,
       geoFeatures = geoFeatures,
-      zoom = zoom,
-      pan = pan,
+      zoomProvider = zoomProvider,
+      panProvider = panProvider,
       blitTimingHolder = blitTimingHolder
     )
 
-    // Layer 2: Isolated 60fps animation layer reading animation State<Float> strictly in DrawScope.
-    // Parent composables never recompose on animation ticks.
+    // Layer 2: Isolated 120fps overlay layer reading animation State<Float> strictly in onDrawBehind.
+    // All Brushes, PathEffects, and Strokes are pre-built once in drawWithCache.
     MapAnimatedOverlayLayer(
       popNodes = popNodes,
       originLat = originLat,
       originLon = originLon,
-      zoom = zoom,
-      pan = pan,
+      zoomProvider = zoomProvider,
+      panProvider = panProvider,
       canvasSize = canvasSize,
       selectedPopId = selectedPopId,
       hasStaticCache = staticPaths != null,
@@ -201,15 +225,15 @@ fun EqualEarthMapCanvas(
 @Composable
 private fun StaticEqualEarthMapLayer(
   staticPaths: StaticWorldPaths?,
-  geoFeatures: List<GeoProjectedFeature>,
-  zoom: Float,
-  pan: Offset,
+  geoFeatures: ImmutableList<GeoProjectedFeature>,
+  zoomProvider: () -> Float,
+  panProvider: () -> Offset,
   blitTimingHolder: BlitTimingHolder
 ) {
   val colors = LocalRadarColors.current
   val offscreenDrawScope = remember { CanvasDrawScope() }
 
-  val cacheModifier = remember(staticPaths, geoFeatures, zoom, pan, colors.isDark) {
+  val cacheModifier = remember(staticPaths, geoFeatures, colors.isDark) {
     Modifier
       .fillMaxSize()
       .drawWithCache {
@@ -228,7 +252,7 @@ private fun StaticEqualEarthMapLayer(
 
         val projStartNs = System.nanoTime()
         val resolvedPaths = if (pathsReady) {
-          staticPaths!!
+          staticPaths
         } else {
           buildFallbackStaticPaths(geoFeatures, w, h)
         }
@@ -238,141 +262,102 @@ private fun StaticEqualEarthMapLayer(
           MapPerfTracker.nsToMs(System.nanoTime() - projStartNs)
         }
 
-        val cachedBitmap = ImageBitmap(pxW, pxH, ImageBitmapConfig.Argb8888)
+        val cx = w / 2f
+        val cy = h / 2f
+
+        val globeBrush = Brush.radialGradient(
+          colors = if (colors.isDark) {
+            listOf(Color(0xFF0E173B), Color(0xFF060B20), Color(0xFF030614))
+          } else {
+            listOf(Color(0xFFF3F8FF), Color(0xFFDCE8FC))
+          },
+          center = Offset(cx, cy),
+          radius = (w * 0.55f).coerceAtLeast(1f)
+        )
+        val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.08f else 0.14f)
+        val majorGridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.20f else 0.24f)
+        val equatorDash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+
+        val landGradientBrush = if (colors.isDark) {
+          Brush.linearGradient(
+            colors = listOf(Color(0xFF1D2B5B), Color(0xFF111A3B), Color(0xFF0A0F27)),
+            start = Offset.Zero,
+            end = Offset(w, h)
+          )
+        } else {
+          Brush.linearGradient(
+            colors = listOf(Color(0xFFE3ECFF), Color(0xFFC6D6F7)),
+            start = Offset.Zero,
+            end = Offset(w, h)
+          )
+        }
+
+        val shadowDxBase = 1.8.dp.toPx()
+        val shadowDyBase = 2.8.dp.toPx()
+        val shadowColor = if (colors.isDark) {
+          Color.Black.copy(alpha = 0.48f)
+        } else {
+          Color(0xFF1E293B).copy(alpha = 0.12f)
+        }
+        val neonBloomColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+        val borderBrush = Brush.linearGradient(
+          colors = listOf(
+            colors.accentCyan.copy(alpha = if (colors.isDark) 0.85f else 0.78f),
+            colors.accentPurple.copy(alpha = if (colors.isDark) 0.75f else 0.70f)
+          ),
+          start = Offset.Zero,
+          end = Offset(w, h)
+        )
+        val rimBrush = Brush.linearGradient(
+          listOf(
+            colors.accentCyan.copy(alpha = 0.35f),
+            colors.accentPurple.copy(alpha = 0.35f)
+          )
+        )
+
+        val minorGridStrokePx = 0.65.dp.toPx()
+        val majorGridStrokePx = 1.0.dp.toPx()
+        val bloomStrokePx = 3.2.dp.toPx()
+        val borderStrokePx = 1.15.dp.toPx()
+        val rimStrokePx = 1.4.dp.toPx()
+
+        val minorGridStroke1x = Stroke(width = minorGridStrokePx)
+        val majorGridStroke1x = Stroke(width = majorGridStrokePx)
+        val equatorStroke1x = Stroke(width = majorGridStrokePx, pathEffect = equatorDash)
+        val bloomStroke1x = Stroke(width = bloomStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val borderStroke1x = Stroke(width = borderStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val rimStroke1x = Stroke(width = rimStrokePx)
+
+        // Build crisp 1x overview ImageBitmap ONCE per geometry/size/theme
+        val overviewBitmap = ImageBitmap(pxW, pxH, ImageBitmapConfig.Argb8888)
         var staticContinentDrawMs = 0.0
         var glowShadowDrawMs = 0.0
 
         offscreenDrawScope.draw(
           density = this,
           layoutDirection = layoutDirection,
-          canvas = UiCanvas(cachedBitmap),
+          canvas = UiCanvas(overviewBitmap),
           size = size
         ) {
-          val cx = w / 2f
-          val cy = h / 2f
+          val staticStartNs = System.nanoTime()
+          drawPath(path = resolvedPaths.globePath, brush = globeBrush)
+          drawPath(path = resolvedPaths.meridiansPath, color = gridColor, style = minorGridStroke1x)
+          drawPath(path = resolvedPaths.primeMeridianPath, color = majorGridColor, style = majorGridStroke1x)
+          drawPath(path = resolvedPaths.parallelsPath, color = gridColor, style = minorGridStroke1x)
+          drawPath(path = resolvedPaths.equatorPath, color = majorGridColor, style = equatorStroke1x)
+          drawPath(path = resolvedPaths.mergedCountriesPath, brush = landGradientBrush)
+          staticContinentDrawMs = MapPerfTracker.nsToMs(System.nanoTime() - staticStartNs)
 
+          val glowStartNs = System.nanoTime()
           withTransform({
-            translate(left = cx + pan.x, top = cy + pan.y)
-            scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
-            translate(left = -cx, top = -cy)
+            translate(left = shadowDxBase, top = shadowDyBase)
           }) {
-            val invZoom = 1f / zoom.coerceAtLeast(1f)
-
-            // Pass 1: Static globe fill, graticule & Natural Earth continent fills
-            val staticStartNs = System.nanoTime()
-            drawPath(
-              path = resolvedPaths.globePath,
-              brush = Brush.radialGradient(
-                colors = if (colors.isDark) {
-                  listOf(Color(0xFF0E173B), Color(0xFF060B20), Color(0xFF030614))
-                } else {
-                  listOf(Color(0xFFF3F8FF), Color(0xFFDCE8FC))
-                },
-                center = Offset(cx, cy),
-                radius = (w * 0.55f).coerceAtLeast(1f)
-              )
-            )
-
-            val gridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.08f else 0.14f)
-            val majorGridColor = colors.accentCyan.copy(alpha = if (colors.isDark) 0.20f else 0.24f)
-
-            drawPath(
-              path = resolvedPaths.meridiansPath,
-              color = gridColor,
-              style = Stroke(width = 0.65.dp.toPx() * invZoom)
-            )
-            drawPath(
-              path = resolvedPaths.primeMeridianPath,
-              color = majorGridColor,
-              style = Stroke(width = 1.0.dp.toPx() * invZoom)
-            )
-            drawPath(
-              path = resolvedPaths.parallelsPath,
-              color = gridColor,
-              style = Stroke(width = 0.65.dp.toPx() * invZoom)
-            )
-            drawPath(
-              path = resolvedPaths.equatorPath,
-              color = majorGridColor,
-              style = Stroke(
-                width = 1.0.dp.toPx() * invZoom,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f * invZoom, 8f * invZoom), 0f)
-              )
-            )
-
-            val landGradientBrush = if (colors.isDark) {
-              Brush.linearGradient(
-                colors = listOf(Color(0xFF1D2B5B), Color(0xFF111A3B), Color(0xFF0A0F27)),
-                start = Offset.Zero,
-                end = Offset(w, h)
-              )
-            } else {
-              Brush.linearGradient(
-                colors = listOf(Color(0xFFE3ECFF), Color(0xFFC6D6F7)),
-                start = Offset.Zero,
-                end = Offset(w, h)
-              )
-            }
-            drawPath(path = resolvedPaths.mergedCountriesPath, brush = landGradientBrush)
-            staticContinentDrawMs = MapPerfTracker.nsToMs(System.nanoTime() - staticStartNs)
-
-            // Pass 2: Drop shadow, neon glow bloom, and crisp borders (cached into ImageBitmap)
-            val glowStartNs = System.nanoTime()
-            val shadowDx = 1.8.dp.toPx() * invZoom
-            val shadowDy = 2.8.dp.toPx() * invZoom
-            val shadowColor = if (colors.isDark) {
-              Color.Black.copy(alpha = 0.48f)
-            } else {
-              Color(0xFF1E293B).copy(alpha = 0.12f)
-            }
-
-            withTransform({
-              translate(left = shadowDx, top = shadowDy)
-            }) {
-              drawPath(path = resolvedPaths.mergedCountriesPath, color = shadowColor)
-            }
-
-            drawPath(
-              path = resolvedPaths.mergedCountriesPath,
-              color = colors.accentCyan.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
-              style = Stroke(
-                width = 3.2.dp.toPx() * invZoom,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-              )
-            )
-
-            val borderBrush = Brush.linearGradient(
-              colors = listOf(
-                colors.accentCyan.copy(alpha = if (colors.isDark) 0.85f else 0.78f),
-                colors.accentPurple.copy(alpha = if (colors.isDark) 0.75f else 0.70f)
-              ),
-              start = Offset.Zero,
-              end = Offset(w, h)
-            )
-            drawPath(
-              path = resolvedPaths.mergedCountriesPath,
-              brush = borderBrush,
-              style = Stroke(
-                width = 1.15.dp.toPx() * invZoom,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-              )
-            )
-
-            // Outer Equal Earth rim
-            drawPath(
-              path = resolvedPaths.globePath,
-              brush = Brush.linearGradient(
-                listOf(
-                  colors.accentCyan.copy(alpha = 0.35f),
-                  colors.accentPurple.copy(alpha = 0.35f)
-                )
-              ),
-              style = Stroke(width = 1.4.dp.toPx() * invZoom)
-            )
-            glowShadowDrawMs = MapPerfTracker.nsToMs(System.nanoTime() - glowStartNs)
+            drawPath(path = resolvedPaths.mergedCountriesPath, color = shadowColor)
           }
+          drawPath(path = resolvedPaths.mergedCountriesPath, color = neonBloomColor, style = bloomStroke1x)
+          drawPath(path = resolvedPaths.mergedCountriesPath, brush = borderBrush, style = borderStroke1x)
+          drawPath(path = resolvedPaths.globePath, brush = rimBrush, style = rimStroke1x)
+          glowShadowDrawMs = MapPerfTracker.nsToMs(System.nanoTime() - glowStartNs)
         }
 
         MapPerfTracker.recordStaticCacheRebuild(
@@ -381,9 +366,67 @@ private fun StaticEqualEarthMapLayer(
           glowShadowDrawMs = glowShadowDrawMs
         )
 
+        // State reads zoomProvider()/panProvider() happen strictly in onDrawBehind (Draw phase only).
         onDrawBehind {
           val blitStartNs = System.nanoTime()
-          drawImage(cachedBitmap)
+          val zoom = zoomProvider()
+          val pan = panProvider()
+
+          if (zoom <= 1.01f && pan == Offset.Zero) {
+            drawImage(overviewBitmap)
+          } else {
+            val invZoom = 1f / zoom.coerceAtLeast(1f)
+            withTransform({
+              translate(left = cx + pan.x, top = cy + pan.y)
+              scale(scaleX = zoom, scaleY = zoom, pivot = Offset.Zero)
+              translate(left = -cx, top = -cy)
+            }) {
+              drawPath(path = resolvedPaths.globePath, brush = globeBrush)
+              drawPath(
+                path = resolvedPaths.meridiansPath,
+                color = gridColor,
+                style = Stroke(width = minorGridStrokePx * invZoom)
+              )
+              drawPath(
+                path = resolvedPaths.primeMeridianPath,
+                color = majorGridColor,
+                style = Stroke(width = majorGridStrokePx * invZoom)
+              )
+              drawPath(
+                path = resolvedPaths.parallelsPath,
+                color = gridColor,
+                style = Stroke(width = minorGridStrokePx * invZoom)
+              )
+              drawPath(
+                path = resolvedPaths.equatorPath,
+                color = majorGridColor,
+                style = Stroke(width = majorGridStrokePx * invZoom, pathEffect = equatorDash)
+              )
+              drawPath(path = resolvedPaths.mergedCountriesPath, brush = landGradientBrush)
+
+              withTransform({
+                translate(left = shadowDxBase * invZoom, top = shadowDyBase * invZoom)
+              }) {
+                drawPath(path = resolvedPaths.mergedCountriesPath, color = shadowColor)
+              }
+
+              drawPath(
+                path = resolvedPaths.mergedCountriesPath,
+                color = neonBloomColor,
+                style = Stroke(width = bloomStrokePx * invZoom, cap = StrokeCap.Round, join = StrokeJoin.Round)
+              )
+              drawPath(
+                path = resolvedPaths.mergedCountriesPath,
+                brush = borderBrush,
+                style = Stroke(width = borderStrokePx * invZoom, cap = StrokeCap.Round, join = StrokeJoin.Round)
+              )
+              drawPath(
+                path = resolvedPaths.globePath,
+                brush = rimBrush,
+                style = Stroke(width = rimStrokePx * invZoom)
+              )
+            }
+          }
           blitTimingHolder.lastBlitMs = MapPerfTracker.nsToMs(System.nanoTime() - blitStartNs)
         }
       }
@@ -394,11 +437,11 @@ private fun StaticEqualEarthMapLayer(
 
 @Composable
 private fun MapAnimatedOverlayLayer(
-  popNodes: List<MapPopNode>,
+  popNodes: ImmutableList<MapPopNode>,
   originLat: Double,
   originLon: Double,
-  zoom: Float,
-  pan: Offset,
+  zoomProvider: () -> Float,
+  panProvider: () -> Offset,
   canvasSize: IntSize,
   selectedPopId: String?,
   hasStaticCache: Boolean,
@@ -408,11 +451,11 @@ private fun MapAnimatedOverlayLayer(
   val density = LocalDensity.current
   val textMeasurer = rememberTextMeasurer()
 
-  // Isolated InfiniteTransition: read .value ONLY inside Canvas.onDraw so composables never recompose at 60fps.
+  // Isolated InfiniteTransition: read .value ONLY inside onDrawBehind so composables never recompose at 120fps.
   val infiniteTransition = rememberInfiniteTransition(label = "equalEarthOverlay")
   val arcPhaseState: State<Float> = infiniteTransition.animateFloat(
     initialValue = 0f,
-    targetValue = 40f,
+    targetValue = ARC_DASH_PERIOD,
     animationSpec = infiniteRepeatable(
       animation = tween(durationMillis = 1200, easing = LinearEasing),
       repeatMode = RepeatMode.Restart
@@ -437,6 +480,9 @@ private fun MapAnimatedOverlayLayer(
     ),
     label = "bezierOrbitalParticles"
   )
+
+  val zoom = zoomProvider()
+  val pan = panProvider()
 
   // Pre-compute clustering, Bezier arc paths, and text measurements only when viewport or POP data changes.
   val overlayLayout = remember(
@@ -468,75 +514,322 @@ private fun MapAnimatedOverlayLayer(
     )
   }
 
-  Canvas(modifier = Modifier.fillMaxSize()) {
-    if (size.width <= 0f || size.height <= 0f || overlayLayout == null) return@Canvas
+  val overlayCacheModifier = remember(overlayLayout, colors.isDark, selectedPopId, hasStaticCache) {
+    Modifier
+      .fillMaxSize()
+      .drawWithCache {
+        if (size.width <= 0f || size.height <= 0f || overlayLayout == null) {
+          return@drawWithCache onDrawBehind { }
+        }
 
-    val overlayStartNs = System.nanoTime()
-    val arcPhase = arcPhaseState.value
-    val radarPulsePhase = radarPulseState.value
-    val particleTravel = particleTravelState.value
-
-    // 1. Origin Beacon + Expanding Pulse
-    drawOriginBeacon(
-      originPt = overlayLayout.originPt,
-      colors = colors,
-      pulsePhase = radarPulsePhase
-    )
-
-    // 2. Cached Quadratic Bezier Arcs + Animated Dash & Orbital Particles
-    overlayLayout.arcs.forEach { arc ->
-      drawAnimatedBezierArc(
-        arc = arc,
-        colors = colors,
-        arcPhase = arcPhase,
-        particleTravel = particleTravel
-      )
-    }
-
-    // 3. Clustered POP Beacons & Pulse Ripples
-    overlayLayout.drawOrder.forEachIndexed { idx, cluster ->
-      if (cluster.isSingle) {
-        drawSinglePopBeacon(
-          node = cluster.primary,
-          pt = cluster.center,
-          isSelected = cluster.primary.item.pop.id == selectedPopId,
-          radarPulsePhase = radarPulsePhase,
-          phaseIndex = idx,
-          colors = colors
+        // Pre-compute all Brushes, PathEffects, and Strokes once per layout (0 allocations per 120Hz frame)
+        val originRingRadii = floatArrayOf(20.dp.toPx(), 38.dp.toPx())
+        val originRingColor = colors.accentPurple.copy(alpha = 0.20f)
+        val originRingStroke = Stroke(
+          width = 1.dp.toPx(),
+          pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
         )
-      } else {
-        val badge = overlayLayout.clusterBadges[cluster.id]
-        if (badge != null) {
-          drawClusterBeacon(
-            badge = badge,
-            radarPulsePhase = radarPulsePhase,
-            phaseIndex = idx,
-            colors = colors
+        val originRippleStroke = Stroke(width = 1.5.dp.toPx())
+        val originRippleBase = 7.dp.toPx()
+        val originGlowRadius = 18.dp.toPx()
+        val originGlowBrush = Brush.radialGradient(
+          colors = listOf(colors.accentPurple.copy(alpha = 0.72f), Color.Transparent),
+          center = Offset.Zero,
+          radius = originGlowRadius
+        )
+        val originCoreOuterRadius = 6.5.dp.toPx()
+        val originCoreInnerRadius = 2.8.dp.toPx()
+
+        val arcDashPattern = floatArrayOf(14f, 14f)
+        val arcDashStrokeWidthPx = 1.8.dp.toPx()
+        val arcDashStrokes = Array(ARC_DASH_STEPS) { step ->
+          val phase = (step.toFloat() / ARC_DASH_STEPS.toFloat()) * ARC_DASH_PERIOD
+          Stroke(
+            width = arcDashStrokeWidthPx,
+            cap = StrokeCap.Round,
+            pathEffect = PathEffect.dashPathEffect(arcDashPattern, -phase)
+          )
+        }
+
+        val particleGlowActiveRadius = 14.0.dp.toPx()
+        val particleGlowSelectedRadius = 12.5.dp.toPx()
+        val particleCoreActiveRadius = 3.8.dp.toPx()
+        val particleCoreSelectedRadius = 3.4.dp.toPx()
+        val particleActiveBrush = Brush.radialGradient(
+          colors = listOf(
+            Color.White,
+            TURQUOISE_DARK.copy(alpha = 0.92f),
+            colors.accentPurple.copy(alpha = 0.35f),
+            Color.Transparent
+          ),
+          center = Offset.Zero,
+          radius = particleGlowActiveRadius
+        )
+        val particleSelectedBrush = Brush.radialGradient(
+          colors = listOf(
+            Color.White,
+            TURQUOISE_DARK.copy(alpha = 0.92f),
+            colors.accentPurple.copy(alpha = 0.35f),
+            Color.Transparent
+          ),
+          center = Offset.Zero,
+          radius = particleGlowSelectedRadius
+        )
+
+        val arcAssets = overlayLayout.arcs.map { arc ->
+          val active = arc.isActiveProbe
+          CachedArcRenderAssets(
+            arc = arc,
+            outerGlowColor = colors.accentCyan.copy(alpha = if (active) 0.28f else 0.22f),
+            haloBrush = Brush.linearGradient(
+              listOf(
+                colors.accentPurple.copy(alpha = 0.55f),
+                colors.accentCyan.copy(alpha = 0.62f),
+                arc.arcColor.copy(alpha = 0.55f)
+              )
+            ),
+            coreBrush = Brush.linearGradient(
+              listOf(colors.accentPurple, TURQUOISE_DARK, arc.arcColor)
+            ),
+            dashColor = Color.White.copy(alpha = if (active) 0.95f else 0.88f),
+            outerStroke = Stroke(width = (if (active) 16 else 14).dp.toPx(), cap = StrokeCap.Round),
+            haloStroke = Stroke(width = (if (active) 7.5 else 6.5).dp.toPx(), cap = StrokeCap.Round),
+            coreStroke = Stroke(width = (if (active) 3.4 else 3.0).dp.toPx(), cap = StrokeCap.Round),
+            particleCount = if (active) 3 else 2,
+            particleGlowRadius = if (active) particleGlowActiveRadius else particleGlowSelectedRadius,
+            particleCoreRadius = if (active) particleCoreActiveRadius else particleCoreSelectedRadius
+          )
+        }
+
+        val pinRadiusHighlight = 6.8.dp.toPx()
+        val pinRadiusOffline = 4.6.dp.toPx()
+        val pinRadiusDefault = 5.6.dp.toPx()
+        val pinRippleHighlightStroke = Stroke(width = 1.6.dp.toPx())
+        val pinRippleDefaultStroke = Stroke(width = 1.0.dp.toPx())
+        val pinSelectedRingStroke = Stroke(width = 1.5.dp.toPx())
+        val pinSelectedRingOffset = 2.5.dp.toPx()
+
+        // Cache radial halo Brushes keyed by (color, haloRadius) to eliminate ~40 shader allocs/frame
+        val haloBrushCache = HashMap<Long, Brush>(16)
+        fun getOrCreateHaloBrush(pinColor: Color, haloRadius: Float): Brush {
+          val key = (pinColor.value.toLong() shl 1) xor haloRadius.toBits().toLong()
+          return haloBrushCache.getOrPut(key) {
+            Brush.radialGradient(
+              colors = listOf(
+                pinColor.copy(alpha = 0.65f),
+                pinColor.copy(alpha = 0.14f),
+                Color.Transparent
+              ),
+              center = Offset.Zero,
+              radius = haloRadius
+            )
+          }
+        }
+
+        val clusterRadiusPx = 12.5.dp.toPx()
+        val clusterHaloRadiusPx = clusterRadiusPx * 2.1f
+        val clusterPulseStroke = Stroke(width = 1.4.dp.toPx())
+        val clusterBorderStroke = Stroke(width = 2.dp.toPx())
+        val clusterBgColor = if (colors.isDark) Color(0xE60B122E) else Color.White
+        val clusterHaloCache = HashMap<Color, Brush>(8)
+        overlayLayout.clusterBadges.values.forEach { badge ->
+          val baseColor = badge.clusterColor
+          clusterHaloCache.getOrPut(baseColor) {
+            Brush.radialGradient(
+              colors = listOf(baseColor.copy(alpha = 0.55f), Color.Transparent),
+              center = Offset.Zero,
+              radius = clusterHaloRadiusPx
+            )
+          }
+        }
+
+        val labelHighlightColor = Color.White
+        val labelDefaultColor = colors.textPrimary.copy(alpha = 0.90f)
+
+        onDrawBehind {
+          val overlayStartNs = System.nanoTime()
+          val arcPhase = arcPhaseState.value
+          val radarPulsePhase = radarPulseState.value
+          val particleTravel = particleTravelState.value
+
+          // 1. Origin Beacon + Expanding Pulse
+          val originPt = overlayLayout.originPt
+          for (r in originRingRadii) {
+            drawCircle(
+              color = originRingColor,
+              radius = r,
+              center = originPt,
+              style = originRingStroke
+            )
+          }
+          drawCircle(
+            color = colors.accentPurple.copy(alpha = (1f - radarPulsePhase) * 0.65f),
+            radius = originRippleBase * (1.2f + radarPulsePhase * 2.5f),
+            center = originPt,
+            style = originRippleStroke
+          )
+          translate(left = originPt.x, top = originPt.y) {
+            drawCircle(
+              brush = originGlowBrush,
+              radius = originGlowRadius,
+              center = Offset.Zero
+            )
+          }
+          drawCircle(color = colors.accentPurple, radius = originCoreOuterRadius, center = originPt)
+          drawCircle(color = Color.White, radius = originCoreInnerRadius, center = originPt)
+
+          // 2. Cached Quadratic Bezier Arcs + Quantized Dash Strokes & Cached Orbital Glow
+          val dashStep = ((arcPhase / ARC_DASH_PERIOD) * ARC_DASH_STEPS)
+            .toInt()
+            .coerceIn(0, ARC_DASH_STEPS - 1)
+          val dashStroke = arcDashStrokes[dashStep]
+
+          for (asset in arcAssets) {
+            val arc = asset.arc
+            drawPath(path = arc.path, color = asset.outerGlowColor, style = asset.outerStroke)
+            drawPath(path = arc.path, brush = asset.haloBrush, style = asset.haloStroke)
+            drawPath(path = arc.path, brush = asset.coreBrush, style = asset.coreStroke)
+            drawPath(path = arc.path, color = asset.dashColor, style = dashStroke)
+
+            val particleBrush = if (arc.isActiveProbe) particleActiveBrush else particleSelectedBrush
+            val count = asset.particleCount
+            for (p in 0 until count) {
+              val t = (particleTravel + p.toFloat() / count.toFloat()) % 1f
+              val oneMinusT = 1f - t
+              val px = oneMinusT * oneMinusT * arc.startPt.x +
+                2f * oneMinusT * t * arc.ctrlPt.x +
+                t * t * arc.endPt.x
+              val py = oneMinusT * oneMinusT * arc.startPt.y +
+                2f * oneMinusT * t * arc.ctrlPt.y +
+                t * t * arc.endPt.y
+
+              translate(left = px, top = py) {
+                drawCircle(
+                  brush = particleBrush,
+                  radius = asset.particleGlowRadius,
+                  center = Offset.Zero
+                )
+              }
+              drawCircle(
+                color = Color.White,
+                radius = asset.particleCoreRadius,
+                center = Offset(px, py)
+              )
+            }
+          }
+
+          // 3. Clustered POP Beacons & Pulse Ripples (using cached RadialGradient Brushes)
+          overlayLayout.drawOrder.forEachIndexed { idx, cluster ->
+            if (cluster.isSingle) {
+              val node = cluster.primary
+              val item = node.item
+              val pt = cluster.center
+              val isSelected = item.pop.id == selectedPopId
+              val isHighlight = isSelected || item.isProbing
+              val pinColor = mapPinColor(item, colors)
+              val baseRadius = when {
+                isHighlight -> pinRadiusHighlight
+                item.pingResult?.avgPingMs == null -> pinRadiusOffline
+                else -> pinRadiusDefault
+              }
+
+              val localPulse = (radarPulsePhase + idx * 0.11f) % 1f
+              val rippleRadius = baseRadius * (1.2f + localPulse * if (isHighlight) 2.9f else 2.0f)
+              val rippleAlpha = (1f - localPulse) * if (isHighlight) 0.80f else 0.42f
+              drawCircle(
+                color = pinColor.copy(alpha = rippleAlpha),
+                radius = rippleRadius,
+                center = pt,
+                style = if (isHighlight) pinRippleHighlightStroke else pinRippleDefaultStroke
+              )
+
+              val haloRadius = baseRadius * if (isHighlight) 3.0f else 2.2f
+              val haloBrush = getOrCreateHaloBrush(pinColor, haloRadius)
+              translate(left = pt.x, top = pt.y) {
+                drawCircle(brush = haloBrush, radius = haloRadius, center = Offset.Zero)
+              }
+
+              if (isSelected) {
+                drawCircle(
+                  color = Color.White.copy(alpha = 0.94f),
+                  radius = baseRadius + pinSelectedRingOffset,
+                  center = pt,
+                  style = pinSelectedRingStroke
+                )
+              }
+
+              drawCircle(color = pinColor, radius = baseRadius, center = pt)
+              drawCircle(
+                color = Color.White.copy(alpha = 0.90f),
+                radius = baseRadius * 0.40f,
+                center = pt
+              )
+            } else {
+              val badge = overlayLayout.clusterBadges[cluster.id]
+              if (badge != null) {
+                val clusterColor = badge.clusterColor
+                val center = cluster.center
+                val localPulse = (radarPulsePhase + idx * 0.17f) % 1f
+
+                drawCircle(
+                  color = clusterColor.copy(alpha = (1f - localPulse) * 0.55f),
+                  radius = clusterRadiusPx * (1.15f + localPulse * 1.4f),
+                  center = center,
+                  style = clusterPulseStroke
+                )
+
+                val haloBrush = clusterHaloCache[clusterColor]
+                if (haloBrush != null) {
+                  translate(left = center.x, top = center.y) {
+                    drawCircle(brush = haloBrush, radius = clusterHaloRadiusPx, center = Offset.Zero)
+                  }
+                }
+
+                drawCircle(color = clusterBgColor, radius = clusterRadiusPx, center = center)
+                drawCircle(
+                  color = clusterColor,
+                  radius = clusterRadiusPx,
+                  center = center,
+                  style = clusterBorderStroke
+                )
+
+                val measured = badge.countLayout
+                drawText(
+                  textLayoutResult = measured,
+                  color = clusterColor,
+                  topLeft = Offset(
+                    x = center.x - measured.size.width / 2f,
+                    y = center.y - measured.size.height / 2f
+                  )
+                )
+              }
+            }
+          }
+
+          // 4. Pre-measured Collision-Free Labels
+          for (label in overlayLayout.labels) {
+            drawText(
+              textLayoutResult = label.textLayout,
+              color = if (label.isHighlighted) labelHighlightColor else labelDefaultColor,
+              topLeft = label.topLeft
+            )
+          }
+
+          val particlesAndOverlayMs = MapPerfTracker.nsToMs(System.nanoTime() - overlayStartNs)
+          MapPerfTracker.recordOverlayFrame(
+            particlesAndOverlayMs = particlesAndOverlayMs,
+            staticBlitMs = blitTimingHolder.lastBlitMs,
+            usedStaticCache = hasStaticCache
           )
         }
       }
-    }
-
-    // 4. Pre-measured Collision-Free Labels
-    overlayLayout.labels.forEach { label ->
-      drawText(
-        textLayoutResult = label.textLayout,
-        color = if (label.isHighlighted) Color.White else colors.textPrimary.copy(alpha = 0.90f),
-        topLeft = label.topLeft
-      )
-    }
-
-    val particlesAndOverlayMs = MapPerfTracker.nsToMs(System.nanoTime() - overlayStartNs)
-    MapPerfTracker.recordOverlayFrame(
-      particlesAndOverlayMs = particlesAndOverlayMs,
-      staticBlitMs = blitTimingHolder.lastBlitMs,
-      usedStaticCache = hasStaticCache
-    )
   }
+
+  Spacer(modifier = overlayCacheModifier)
 }
 
 private fun buildCachedOverlayLayout(
-  popNodes: List<MapPopNode>,
+  popNodes: ImmutableList<MapPopNode>,
   originLat: Double,
   originLon: Double,
   zoom: Float,
@@ -721,227 +1014,8 @@ private fun buildCachedOverlayLayout(
   )
 }
 
-private fun DrawScope.drawOriginBeacon(
-  originPt: Offset,
-  colors: RadarExtendedColors,
-  pulsePhase: Float
-) {
-  listOf(20.dp.toPx(), 38.dp.toPx()).forEach { r ->
-    drawCircle(
-      color = colors.accentPurple.copy(alpha = 0.20f),
-      radius = r,
-      center = originPt,
-      style = Stroke(
-        width = 1.dp.toPx(),
-        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
-      )
-    )
-  }
-
-  val rippleRadius = 7.dp.toPx() * (1.2f + pulsePhase * 2.5f)
-  drawCircle(
-    color = colors.accentPurple.copy(alpha = (1f - pulsePhase) * 0.65f),
-    radius = rippleRadius,
-    center = originPt,
-    style = Stroke(width = 1.5.dp.toPx())
-  )
-
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(colors.accentPurple.copy(alpha = 0.72f), Color.Transparent),
-      center = originPt,
-      radius = 18.dp.toPx()
-    ),
-    radius = 18.dp.toPx(),
-    center = originPt
-  )
-  drawCircle(color = colors.accentPurple, radius = 6.5.dp.toPx(), center = originPt)
-  drawCircle(color = Color.White, radius = 2.8.dp.toPx(), center = originPt)
-}
-
-private fun DrawScope.drawAnimatedBezierArc(
-  arc: CachedArcGeometry,
-  colors: RadarExtendedColors,
-  arcPhase: Float,
-  particleTravel: Float
-) {
-  val isActiveProbe = arc.isActiveProbe
-  val particleCount = if (isActiveProbe) 3 else 2
-
-  // Wide outer neon bloom
-  drawPath(
-    path = arc.path,
-    color = colors.accentCyan.copy(alpha = if (isActiveProbe) 0.28f else 0.22f),
-    style = Stroke(width = (if (isActiveProbe) 16 else 14).dp.toPx(), cap = StrokeCap.Round)
-  )
-  // Mid focused glow halo
-  drawPath(
-    path = arc.path,
-    brush = Brush.linearGradient(
-      listOf(
-        colors.accentPurple.copy(alpha = 0.55f),
-        colors.accentCyan.copy(alpha = 0.62f),
-        arc.arcColor.copy(alpha = 0.55f)
-      )
-    ),
-    style = Stroke(width = (if (isActiveProbe) 7.5 else 6.5).dp.toPx(), cap = StrokeCap.Round)
-  )
-  // Bright core energy route
-  drawPath(
-    path = arc.path,
-    brush = Brush.linearGradient(
-      listOf(colors.accentPurple, Color(0xFF00F5D4), arc.arcColor)
-    ),
-    style = Stroke(width = (if (isActiveProbe) 3.4 else 3.0).dp.toPx(), cap = StrokeCap.Round)
-  )
-  // High-contrast animated dashed energy pulse
-  drawPath(
-    path = arc.path,
-    color = Color.White.copy(alpha = if (isActiveProbe) 0.95f else 0.88f),
-    style = Stroke(
-      width = 1.8.dp.toPx(),
-      cap = StrokeCap.Round,
-      pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 14f), -arcPhase)
-    )
-  )
-
-  for (p in 0 until particleCount) {
-    val t = (particleTravel + p.toFloat() / particleCount.toFloat()) % 1f
-    val oneMinusT = 1f - t
-    val px = oneMinusT * oneMinusT * arc.startPt.x +
-      2f * oneMinusT * t * arc.ctrlPt.x +
-      t * t * arc.endPt.x
-    val py = oneMinusT * oneMinusT * arc.startPt.y +
-      2f * oneMinusT * t * arc.ctrlPt.y +
-      t * t * arc.endPt.y
-    val pos = Offset(px, py)
-
-    val glowRadius = (if (isActiveProbe) 14.0 else 12.5).dp.toPx()
-    drawCircle(
-      brush = Brush.radialGradient(
-        colors = listOf(
-          Color.White,
-          Color(0xFF00F5D4).copy(alpha = 0.92f),
-          colors.accentPurple.copy(alpha = 0.35f),
-          Color.Transparent
-        ),
-        center = pos,
-        radius = glowRadius
-      ),
-      radius = glowRadius,
-      center = pos
-    )
-    drawCircle(
-      color = Color.White,
-      radius = (if (isActiveProbe) 3.8 else 3.4).dp.toPx(),
-      center = pos
-    )
-  }
-}
-
-private fun DrawScope.drawSinglePopBeacon(
-  node: MapPopNode,
-  pt: Offset,
-  isSelected: Boolean,
-  radarPulsePhase: Float,
-  phaseIndex: Int,
-  colors: RadarExtendedColors
-) {
-  val item = node.item
-  val pinColor = mapPinColor(item, colors)
-  val baseRadius = when {
-    isSelected || item.isProbing -> 6.8.dp.toPx()
-    item.pingResult?.avgPingMs == null -> 4.6.dp.toPx()
-    else -> 5.6.dp.toPx()
-  }
-
-  val localPulse = (radarPulsePhase + phaseIndex * 0.11f) % 1f
-  val rippleRadius = baseRadius * (1.2f + localPulse * if (isSelected || item.isProbing) 2.9f else 2.0f)
-  val rippleAlpha = (1f - localPulse) * if (isSelected || item.isProbing) 0.80f else 0.42f
-  drawCircle(
-    color = pinColor.copy(alpha = rippleAlpha),
-    radius = rippleRadius,
-    center = pt,
-    style = Stroke(width = if (isSelected || item.isProbing) 1.6.dp.toPx() else 1.0.dp.toPx())
-  )
-
-  val haloRadius = baseRadius * if (isSelected || item.isProbing) 3.0f else 2.2f
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(pinColor.copy(alpha = 0.65f), pinColor.copy(alpha = 0.14f), Color.Transparent),
-      center = pt,
-      radius = haloRadius
-    ),
-    radius = haloRadius,
-    center = pt
-  )
-
-  if (isSelected) {
-    drawCircle(
-      color = Color.White.copy(alpha = 0.94f),
-      radius = baseRadius + 2.5.dp.toPx(),
-      center = pt,
-      style = Stroke(width = 1.5.dp.toPx())
-    )
-  }
-
-  drawCircle(color = pinColor, radius = baseRadius, center = pt)
-  drawCircle(color = Color.White.copy(alpha = 0.90f), radius = baseRadius * 0.40f, center = pt)
-}
-
-private fun DrawScope.drawClusterBeacon(
-  badge: CachedClusterBadge,
-  radarPulsePhase: Float,
-  phaseIndex: Int,
-  colors: RadarExtendedColors
-) {
-  val cluster = badge.cluster
-  val clusterColor = badge.clusterColor
-  val radius = 12.5.dp.toPx()
-
-  val localPulse = (radarPulsePhase + phaseIndex * 0.17f) % 1f
-  drawCircle(
-    color = clusterColor.copy(alpha = (1f - localPulse) * 0.55f),
-    radius = radius * (1.15f + localPulse * 1.4f),
-    center = cluster.center,
-    style = Stroke(width = 1.4.dp.toPx())
-  )
-
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(clusterColor.copy(alpha = 0.55f), Color.Transparent),
-      center = cluster.center,
-      radius = radius * 2.1f
-    ),
-    radius = radius * 2.1f,
-    center = cluster.center
-  )
-
-  drawCircle(
-    color = if (colors.isDark) Color(0xE60B122E) else Color.White,
-    radius = radius,
-    center = cluster.center
-  )
-  drawCircle(
-    color = clusterColor,
-    radius = radius,
-    center = cluster.center,
-    style = Stroke(width = 2.dp.toPx())
-  )
-
-  val measured = badge.countLayout
-  drawText(
-    textLayoutResult = measured,
-    color = clusterColor,
-    topLeft = Offset(
-      x = cluster.center.x - measured.size.width / 2f,
-      y = cluster.center.y - measured.size.height / 2f
-    )
-  )
-}
-
 private fun buildFallbackStaticPaths(
-  features: List<GeoProjectedFeature>,
+  features: ImmutableList<GeoProjectedFeature>,
   width: Float,
   height: Float
 ): StaticWorldPaths {

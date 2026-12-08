@@ -76,6 +76,8 @@ import com.example.shared.LocalActiveLocale
 import com.example.shared.PingStatusChip
 import com.example.shared.PredictiveBackScaleContainer
 import com.example.ui.theme.LocalRadarColors
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -95,7 +97,7 @@ fun WorldMapScreen(
   val mapState by mapViewModel.state.collectAsStateWithLifecycle()
 
   // Prepare sanitized + Equal-Earth projected POP nodes off the main thread
-  val mapNodes by produceState<List<MapPopNode>>(initialValue = emptyList(), uiState.allPops) {
+  val mapNodes by produceState<ImmutableList<MapPopNode>>(initialValue = persistentListOf(), uiState.allPops) {
     value = mapViewModel.prepareMapNodes(uiState.allPops)
   }
 
@@ -264,26 +266,26 @@ fun WorldMapScreen(
       }
 
       // Equal Earth Map Viewport
+      val viewportBgBrush = remember(colors.isDark) {
+        Brush.radialGradient(
+          colors = if (colors.isDark) {
+            listOf(Color(0xFF0A112E), Color(0xFF050819))
+          } else {
+            listOf(Color(0xFFEAF2FF), Color(0xFFD6E4FA))
+          }
+        )
+      }
+      val viewportBorderBrush = remember(colors.glassBorderStart, colors.glassBorderEnd) {
+        Brush.linearGradient(listOf(colors.glassBorderStart, colors.glassBorderEnd))
+      }
       Box(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
           .padding(horizontal = 8.dp, vertical = 4.dp)
           .clip(RoundedCornerShape(24.dp))
-          .background(
-            Brush.radialGradient(
-              colors = if (colors.isDark) {
-                listOf(Color(0xFF0A112E), Color(0xFF050819))
-              } else {
-                listOf(Color(0xFFEAF2FF), Color(0xFFD6E4FA))
-              }
-            )
-          )
-          .border(
-            1.dp,
-            Brush.linearGradient(listOf(colors.glassBorderStart, colors.glassBorderEnd)),
-            RoundedCornerShape(24.dp)
-          )
+          .background(viewportBgBrush)
+          .border(1.dp, viewportBorderBrush, RoundedCornerShape(24.dp))
       ) {
         EqualEarthMapCanvas(
           staticPaths = mapState.staticPaths,
@@ -291,8 +293,8 @@ fun WorldMapScreen(
           popNodes = mapNodes,
           originLat = prefs.originLat,
           originLon = prefs.originLon,
-          zoom = mapState.zoom,
-          pan = mapState.pan,
+          zoomProvider = { mapState.zoom },
+          panProvider = { mapState.pan },
           canvasSize = mapState.canvasSize,
           selectedPopId = mapState.selectedPopId,
           onCanvasSizeChanged = mapViewModel::onCanvasSizeChanged,

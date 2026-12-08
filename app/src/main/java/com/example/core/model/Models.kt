@@ -1,7 +1,10 @@
 package com.example.core.model
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
 import com.example.R
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 enum class Continent(@StringRes val labelRes: Int) {
   ALL(R.string.continent_all),
@@ -59,6 +62,7 @@ enum class AppThemeMode {
   LIGHT
 }
 
+@Immutable
 data class SdrRelay(
   val ip: String,
   val port: Int
@@ -67,6 +71,7 @@ data class SdrRelay(
 /**
  * Represents an official Valve Steam Datagram Relay (SDR) Point of Presence (POP).
  */
+@Immutable
 data class SdrPop(
   val id: String,
   val name: String,
@@ -144,6 +149,7 @@ data class SdrPop(
   }
 }
 
+@Immutable
 data class PingResult(
   val popId: String,
   val testedIp: String,
@@ -156,6 +162,7 @@ data class PingResult(
   val lastTestedAt: Long
 )
 
+@Immutable
 data class SdrPopWithPing(
   val pop: SdrPop,
   val pingResult: PingResult? = null,
@@ -169,6 +176,7 @@ data class SdrPopWithPing(
     }
 }
 
+@Immutable
 data class PingHistoryPoint(
   val timestampMillis: Long,
   val pingMs: Int?,
@@ -197,6 +205,7 @@ enum class OriginPreset(
   }
 }
 
+@Immutable
 data class UserPreferences(
   val language: AppLanguage = AppLanguage.SYSTEM,
   val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -210,6 +219,7 @@ data class UserPreferences(
   val originLon: Double = OriginPreset.IRAN_CENTER.lon
 )
 
+@Immutable
 data class ScanProgress(
   val isScanning: Boolean = false,
   val completedCount: Int = 0,
@@ -220,18 +230,20 @@ data class ScanProgress(
     get() = if (totalCount <= 0) 0f else (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
 }
 
+@Immutable
 data class StressSample(
   val secondIndex: Int,
   val pingMs: Int?,
   val isSpike: Boolean
 )
 
+@Immutable
 data class StressTestUiState(
   val popId: String? = null,
   val isRunning: Boolean = false,
   val elapsedSec: Int = 0,
   val totalSec: Int = 20,
-  val samples: List<StressSample> = emptyList(),
+  val samples: ImmutableList<StressSample> = persistentListOf(),
   val minPingMs: Int? = null,
   val avgPingMs: Int? = null,
   val maxPingMs: Int? = null,
@@ -263,6 +275,7 @@ enum class RouteTagPreset(
   }
 }
 
+@Immutable
 data class RoutePopMetric(
   val popId: String,
   val titleEn: String,
@@ -274,6 +287,7 @@ data class RoutePopMetric(
   val stabilityScore: Int
 )
 
+@Immutable
 data class RouteSnapshot(
   val id: Long,
   val tagName: String,
@@ -289,6 +303,7 @@ data class RouteSnapshot(
   val metrics: List<RoutePopMetric>
 )
 
+@Immutable
 data class PopRouteDelta(
   val popId: String,
   val titleEn: String,
@@ -307,15 +322,17 @@ enum class ComparisonWinner {
   TIE
 }
 
+@Immutable
 data class RouteComparisonSummary(
   val baseline: RouteSnapshot,
   val candidate: RouteSnapshot,
   val bestPingDeltaMs: Int?,
   val top5DeltaMs: Int?,
   val winner: ComparisonWinner,
-  val popDeltas: List<PopRouteDelta>
+  val popDeltas: ImmutableList<PopRouteDelta>
 )
 
+@Immutable
 data class SmartRecommendation(
   val pop: SdrPopWithPing,
   val expectedPingMs: Int,

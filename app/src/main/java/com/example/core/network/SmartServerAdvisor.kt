@@ -8,6 +8,7 @@ import com.example.core.model.RouteSnapshot
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SmartRecommendation
 import java.util.Calendar
+import kotlinx.collections.immutable.toImmutableList
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -167,7 +168,7 @@ object RouteComparisonCalculator {
       bestPingDeltaMs = bestDelta,
       top5DeltaMs = top5Delta,
       winner = winner,
-      popDeltas = popDeltas
+      popDeltas = popDeltas.toImmutableList()
     )
   }
 }

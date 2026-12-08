@@ -25,6 +25,7 @@ import com.example.features.home.HomeScreen
 import com.example.features.radar.RadarUiState
 import com.example.shared.ProvideAppLocale
 import com.example.ui.theme.CS2PingRadarTheme
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -113,8 +114,8 @@ class HomeScreenRobolectricTest {
                 themeMode = AppThemeMode.DARK,
                 onboardingCompleted = true
               ),
-              allPops = samplePops,
-              filteredPops = samplePops,
+              allPops = persistentListOf(samplePops[0], samplePops[1]),
+              filteredPops = persistentListOf(samplePops[0], samplePops[1]),
               bestPop = samplePops.first(),
               isInitialLoading = false
             ),

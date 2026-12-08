@@ -75,6 +75,8 @@ import com.example.shared.LiquidGlassSurface
 import com.example.shared.LocalActiveLocale
 import com.example.shared.ProvideAppLocale
 import com.example.shared.RadarHaptics
+import com.example.shared.applyWindowHighRefreshRateHint
+import com.example.shared.preferredHighFrameRate
 import com.example.ui.theme.CS2PingRadarTheme
 import com.example.ui.theme.LocalRadarColors
 import kotlinx.coroutines.launch
@@ -190,6 +192,7 @@ class MainActivity : ComponentActivity() {
         params.preferredRefreshRate = currentDisplay.refreshRate
       }
       window.attributes = params
+      applyWindowHighRefreshRateHint(window)
     }
   }
 }
@@ -251,7 +254,11 @@ fun CS2PingRadarApp(
         RadarRoutes.SETTINGS
       )
 
-      BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+      BoxWithConstraints(
+        modifier = Modifier
+          .fillMaxSize()
+          .preferredHighFrameRate()
+      ) {
         val useNavRail = maxWidth >= 720.dp
 
         Scaffold(

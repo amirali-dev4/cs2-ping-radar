@@ -1,6 +1,7 @@
 package com.example.features.map
 
 import android.app.Application
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.IntSize
@@ -8,6 +9,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.core.model.SdrPopWithPing
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
 
+@Immutable
 data class MapRegionPreset(
   val id: String,
   val labelRes: Int,
@@ -27,7 +32,7 @@ data class MapRegionPreset(
   val targetZoom: Float
 )
 
-val EQUAL_EARTH_REGION_PRESETS = listOf(
+val EQUAL_EARTH_REGION_PRESETS: ImmutableList<MapRegionPreset> = persistentListOf(
   MapRegionPreset("all", R.string.continent_all, 15.0, 10.0, 1.0f),
   MapRegionPreset("me", R.string.continent_middle_east, 29.0, 50.0, 2.8f),
   MapRegionPreset("eu", R.string.continent_europe, 50.5, 11.0, 3.0f),
@@ -35,15 +40,17 @@ val EQUAL_EARTH_REGION_PRESETS = listOf(
   MapRegionPreset("na", R.string.continent_north_america, 40.0, -96.0, 2.2f)
 )
 
+@Immutable
 data class MapPopNode(
   val item: SdrPopWithPing,
   val normX: Float,
   val normY: Float
 )
 
+@Immutable
 data class MapCluster(
   val id: String,
-  val members: List<MapPopNode>,
+  val members: ImmutableList<MapPopNode>,
   val center: Offset,
   val avgLat: Double,
   val avgLon: Double
@@ -52,6 +59,7 @@ data class MapCluster(
   val primary: MapPopNode get() = members.first()
 }
 
+@Immutable
 data class StaticWorldPaths(
   val width: Float,
   val height: Float,
@@ -64,8 +72,9 @@ data class StaticWorldPaths(
   val buildTimeMs: Double
 )
 
+@Immutable
 data class MapViewportState(
-  val geoFeatures: List<GeoProjectedFeature> = emptyList(),
+  val geoFeatures: ImmutableList<GeoProjectedFeature> = persistentListOf(),
   val staticPaths: StaticWorldPaths? = null,
   val isGeoLoaded: Boolean = false,
   val zoom: Float = MapViewModel.INITIAL_TACTICAL_ZOOM,
@@ -128,7 +137,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun scheduleBackgroundPathBuild(
-    features: List<GeoProjectedFeature>,
+    features: ImmutableList<GeoProjectedFeature>,
     size: IntSize
   ) {
     pathBuildJob?.cancel()
@@ -143,7 +152,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private suspend fun buildStaticWorldPathsOffMain(
-    features: List<GeoProjectedFeature>,
+    features: ImmutableList<GeoProjectedFeature>,
     width: Float,
     height: Float
   ): StaticWorldPaths = withContext(Dispatchers.Default) {
@@ -366,12 +375,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     _state.update { it.copy(sheetDismissed = true) }
   }
 
-  suspend fun prepareMapNodes(rawPops: List<SdrPopWithPing>): List<MapPopNode> =
+  suspend fun prepareMapNodes(rawPops: List<SdrPopWithPing>): ImmutableList<MapPopNode> =
     withContext(Dispatchers.Default) {
       PopCoordinateQuality.applyToMapPops(rawPops).map { item ->
         val (nx, ny) = EqualEarthProjection.projectNormalized(item.pop.lat, item.pop.lon)
         MapPopNode(item = item, normX = nx, normY = ny)
-      }
+      }.toImmutableList()
     }
 
   companion object {
@@ -424,8 +433,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
       pan: Offset,
       baseClusterRadiusPx: Float,
       selectedPopId: String?
-    ): List<MapCluster> {
-      if (nodes.isEmpty() || width <= 0f || height <= 0f) return emptyList()
+    ): ImmutableList<MapCluster> {
+      if (nodes.isEmpty() || width <= 0f || height <= 0f) return persistentListOf()
 
       // Disable clustering once zoomed in >= 2.25x (225%)
       val effectiveThreshold = if (zoom >= 2.25f) {
@@ -449,12 +458,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         return projected.map { (node, pos) ->
           MapCluster(
             id = node.item.pop.id,
-            members = listOf(node),
+            members = persistentListOf(node),
             center = pos,
             avgLat = node.item.pop.lat,
             avgLon = node.item.pop.lon
           )
-        }
+        }.toImmutableList()
       }
 
       // Prioritize selected/probing/lowest-ping POPs as cluster seeds
@@ -487,7 +496,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
           }
         }
 
-        val members = group.map { it.first }
+        val members = group.map { it.first }.toImmutableList()
         val centerX = group.map { it.second.x }.average().toFloat()
         val centerY = group.map { it.second.y }.average().toFloat()
         val avgLat = members.map { it.item.pop.lat }.average()
@@ -503,7 +512,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
           )
         )
       }
-      return clusters
+      return clusters.toImmutableList()
     }
   }
 }

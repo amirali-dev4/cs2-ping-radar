@@ -1,18 +1,23 @@
 package com.example.features.map
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import com.example.R
 import com.squareup.moshi.JsonReader
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.buffer
 import okio.source
 
+@Immutable
 data class GeoProjectedFeature(
   val adminName: String,
   val continent: String,
-  val rings: List<List<Offset>>
+  val rings: ImmutableList<ImmutableList<Offset>>
 )
 
 /**
@@ -22,7 +27,7 @@ data class GeoProjectedFeature(
  */
 class NaturalEarthGeoRepository(private val context: Context) {
 
-  suspend fun loadProjectedFeatures(): List<GeoProjectedFeature> = withContext(Dispatchers.IO) {
+  suspend fun loadProjectedFeatures(): ImmutableList<GeoProjectedFeature> = withContext(Dispatchers.IO) {
     try {
       context.resources.openRawResource(R.raw.ne_110m_countries).use { inputStream ->
         val bufferedSource = inputStream.source().buffer()
@@ -35,9 +40,9 @@ class NaturalEarthGeoRepository(private val context: Context) {
     }
   }
 
-  private fun parseFeatureCollection(reader: JsonReader): List<GeoProjectedFeature> {
+  private fun parseFeatureCollection(reader: JsonReader): ImmutableList<GeoProjectedFeature> {
     val features = ArrayList<GeoProjectedFeature>(64)
-    if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return features
+    if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) return features.toImmutableList()
     reader.beginObject()
     while (reader.hasNext()) {
       if (reader.nextName() == "features" && reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
@@ -51,7 +56,7 @@ class NaturalEarthGeoRepository(private val context: Context) {
       }
     }
     reader.endObject()
-    return features
+    return features.toImmutableList()
   }
 
   private fun parseFeature(reader: JsonReader): GeoProjectedFeature? {
@@ -61,7 +66,7 @@ class NaturalEarthGeoRepository(private val context: Context) {
     }
     var adminName = ""
     var continent = ""
-    var rings: List<List<Offset>> = emptyList()
+    var rings: ImmutableList<ImmutableList<Offset>> = persistentListOf()
 
     reader.beginObject()
     while (reader.hasNext()) {
@@ -95,13 +100,13 @@ class NaturalEarthGeoRepository(private val context: Context) {
     )
   }
 
-  private fun parseGeometry(reader: JsonReader): List<List<Offset>> {
+  private fun parseGeometry(reader: JsonReader): ImmutableList<ImmutableList<Offset>> {
     if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
       reader.skipValue()
-      return emptyList()
+      return persistentListOf()
     }
     var geomType = ""
-    val projectedRings = ArrayList<List<Offset>>()
+    val projectedRings = ArrayList<ImmutableList<Offset>>()
 
     reader.beginObject()
     while (reader.hasNext()) {
@@ -118,12 +123,12 @@ class NaturalEarthGeoRepository(private val context: Context) {
       }
     }
     reader.endObject()
-    return projectedRings
+    return projectedRings.toImmutableList()
   }
 
   private fun readMultiPolygonRings(
     reader: JsonReader,
-    out: MutableList<List<Offset>>
+    out: MutableList<ImmutableList<Offset>>
   ) {
     if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
       reader.skipValue()
@@ -138,7 +143,7 @@ class NaturalEarthGeoRepository(private val context: Context) {
 
   private fun readPolygonRings(
     reader: JsonReader,
-    out: MutableList<List<Offset>>
+    out: MutableList<ImmutableList<Offset>>
   ) {
     if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
       reader.skipValue()
@@ -157,10 +162,10 @@ class NaturalEarthGeoRepository(private val context: Context) {
     reader.endArray()
   }
 
-  private fun readRingCoordinates(reader: JsonReader): List<Offset> {
+  private fun readRingCoordinates(reader: JsonReader): ImmutableList<Offset> {
     if (reader.peek() != JsonReader.Token.BEGIN_ARRAY) {
       reader.skipValue()
-      return emptyList()
+      return persistentListOf()
     }
     val pts = ArrayList<Offset>()
     reader.beginArray()
@@ -180,7 +185,7 @@ class NaturalEarthGeoRepository(private val context: Context) {
       }
     }
     reader.endArray()
-    return pts
+    return pts.toImmutableList()
   }
 
   private fun readStringSafely(reader: JsonReader): String {
@@ -202,18 +207,18 @@ class NaturalEarthGeoRepository(private val context: Context) {
   }
 
   companion object {
-    fun fallbackProjectedFeatures(): List<GeoProjectedFeature> {
+    fun fallbackProjectedFeatures(): ImmutableList<GeoProjectedFeature> {
       return WorldAtlasData.LANDMASS_POLYGONS.mapIndexed { idx, ring ->
         val projected = ring.map { (lat, lon) ->
           val (nx, ny) = EqualEarthProjection.projectNormalized(lat, lon)
           Offset(nx, ny)
-        }
+        }.toImmutableList()
         GeoProjectedFeature(
           adminName = "Region $idx",
           continent = "Global",
-          rings = listOf(projected)
+          rings = persistentListOf(projected)
         )
-      }
+      }.toImmutableList()
     }
   }
 }

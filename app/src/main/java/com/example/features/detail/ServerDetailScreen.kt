@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -564,10 +565,86 @@ private fun PingHistoryChartCard(
         val yMin = (minPing - 10).coerceAtLeast(0)
         val yMax = (maxPing + 15).coerceAtLeast(yMin + 20)
 
-        Canvas(
-          modifier = Modifier
+        val chartCacheModifier = remember(validPoints, yMin, yMax, colors.isDark) {
+          Modifier
             .fillMaxWidth()
             .height(170.dp)
+            .drawWithCache {
+              val w = size.width
+              val h = size.height
+              val span = (yMax - yMin).coerceAtLeast(1).toFloat()
+              val gridColor = colors.textSecondary.copy(alpha = 0.2f)
+              val gridStrokeWidth = 1.dp.toPx()
+              val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+              val padV = 8.dp.toPx()
+              val usableH = (h - 16.dp.toPx()).coerceAtLeast(1f)
+
+              val coords = validPoints.mapIndexed { index, pt ->
+                val x = (index.toFloat() / (validPoints.size - 1).coerceAtLeast(1)) * w
+                val normY = ((pt.pingMs ?: yMin) - yMin) / span
+                val y = h - (normY * usableH) - padV
+                Offset(x, y)
+              }
+
+              val linePath = Path().apply {
+                coords.forEachIndexed { idx, pt ->
+                  if (idx == 0) {
+                    moveTo(pt.x, pt.y)
+                  } else {
+                    val prev = coords[idx - 1]
+                    val midX = (prev.x + pt.x) / 2f
+                    cubicTo(midX, prev.y, midX, pt.y, pt.x, pt.y)
+                  }
+                }
+              }
+
+              val fillPath = Path().apply {
+                addPath(linePath)
+                lineTo(coords.last().x, h)
+                lineTo(coords.first().x, h)
+                close()
+              }
+
+              val fillBrush = Brush.verticalGradient(
+                listOf(colors.accentCyan.copy(alpha = 0.34f), Color.Transparent)
+              )
+              val lineBrush = Brush.horizontalGradient(
+                listOf(colors.accentCyan, colors.accentPurple)
+              )
+              val lineStroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+              val highlightedRadius = 6.dp.toPx()
+              val defaultRadius = 3.5.dp.toPx()
+
+              onDrawBehind {
+                for (i in 0..3) {
+                  val y = h * (i / 3f)
+                  drawLine(
+                    color = gridColor,
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = gridStrokeWidth,
+                    pathEffect = dashEffect
+                  )
+                }
+
+                drawPath(path = fillPath, brush = fillBrush)
+                drawPath(path = linePath, brush = lineBrush, style = lineStroke)
+
+                val currentSelected = selectedIdx
+                coords.forEachIndexed { idx, pt ->
+                  val isHighlighted = currentSelected == idx
+                  drawCircle(
+                    color = if (isHighlighted) colors.accentGreen else colors.accentCyan,
+                    radius = if (isHighlighted) highlightedRadius else defaultRadius,
+                    center = pt
+                  )
+                }
+              }
+            }
+        }
+
+        Box(
+          modifier = chartCacheModifier
             .pointerInput(validPoints) {
               detectTapGestures { offset ->
                 val idx = ((offset.x / size.width.toFloat()) * (validPoints.size - 1))
@@ -585,70 +662,7 @@ private fun PingHistoryChartCard(
               }
             }
             .testTag("detail_24h_chart")
-        ) {
-          val w = size.width
-          val h = size.height
-          val span = (yMax - yMin).coerceAtLeast(1).toFloat()
-
-          for (i in 0..3) {
-            val y = h * (i / 3f)
-            drawLine(
-              color = colors.textSecondary.copy(alpha = 0.2f),
-              start = Offset(0f, y),
-              end = Offset(w, y),
-              strokeWidth = 1.dp.toPx(),
-              pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
-            )
-          }
-
-          val coords = validPoints.mapIndexed { index, pt ->
-            val x = (index.toFloat() / (validPoints.size - 1).coerceAtLeast(1)) * w
-            val normY = ((pt.pingMs ?: yMin) - yMin) / span
-            val y = h - (normY * (h - 16.dp.toPx())) - 8.dp.toPx()
-            Offset(x, y)
-          }
-
-          val linePath = Path().apply {
-            coords.forEachIndexed { idx, pt ->
-              if (idx == 0) {
-                moveTo(pt.x, pt.y)
-              } else {
-                val prev = coords[idx - 1]
-                val midX = (prev.x + pt.x) / 2f
-                cubicTo(midX, prev.y, midX, pt.y, pt.x, pt.y)
-              }
-            }
-          }
-
-          val fillPath = Path().apply {
-            addPath(linePath)
-            lineTo(coords.last().x, h)
-            lineTo(coords.first().x, h)
-            close()
-          }
-
-          drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(
-              listOf(colors.accentCyan.copy(alpha = 0.34f), Color.Transparent)
-            )
-          )
-
-          drawPath(
-            path = linePath,
-            brush = Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentPurple)),
-            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-          )
-
-          coords.forEachIndexed { idx, pt ->
-            val isHighlighted = selectedIdx == idx
-            drawCircle(
-              color = if (isHighlighted) colors.accentGreen else colors.accentCyan,
-              radius = if (isHighlighted) 6.dp.toPx() else 3.5.dp.toPx(),
-              center = pt
-            )
-          }
-        }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 

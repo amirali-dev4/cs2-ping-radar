@@ -1,0 +1,37 @@
+# Baseline Profile for CS2 Ping Radar
+# Pre-compiles (AOT) critical startup, Radar Bento home, Equal Earth Map Canvas,
+# UDP PingEngine, and detail chart paths to eliminate JIT jank on launch and 120Hz scroll/pan.
+
+# App entry, Activity & ViewModels
+HSPLcom/example/MainActivity;->**(**)**
+HSPLcom/example/MainActivityKt;->**(**)**
+HSPLcom/example/features/radar/RadarViewModel**;->**(**)**
+HSPLcom/example/features/map/MapViewModel**;->**(**)**
+
+# Critical Startup & Home Bento Radar UI
+HSPLcom/example/features/splash/**;->**(**)**
+HSPLcom/example/features/home/**;->**(**)**
+HSPLcom/example/shared/**;->**(**)**
+HSPLcom/example/ui/theme/**;->**(**)**
+
+# Equal Earth World Map Canvas, Projection & GeoJSON Loader
+HSPLcom/example/features/map/**;->**(**)**
+
+# Detail Stress Test, 24h Chart, Route Compare & Settings
+HSPLcom/example/features/detail/**;->**(**)**
+HSPLcom/example/features/compare/**;->**(**)**
+HSPLcom/example/features/settings/**;->**(**)**
+
+# Domain Models, Network Prober, Room Repository & Preferences
+HSPLcom/example/core/**;->**(**)**
+
+# Startup class preloading hints
+Lcom/example/MainActivity;
+Lcom/example/MainActivityKt;
+Lcom/example/features/radar/RadarViewModel;
+Lcom/example/features/radar/RadarUiState;
+Lcom/example/features/map/MapViewModel;
+Lcom/example/features/map/EqualEarthProjection;
+Lcom/example/features/map/NaturalEarthGeoRepository;
+Lcom/example/core/network/PingEngine;
+Lcom/example/core/data/repository/SdrRepository;

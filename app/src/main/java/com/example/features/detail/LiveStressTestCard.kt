@@ -24,9 +24,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -172,76 +174,97 @@ fun LiveStressTestCard(
         val yMin = ((validPings.minOrNull() ?: 0) - 10).coerceAtLeast(0)
         val yMax = ((validPings.maxOrNull() ?: 100) + 20).coerceAtLeast(yMin + 25)
 
-        Canvas(
-          modifier = Modifier
+        val chartModifier = remember(samples, stressState.totalSec, yMin, yMax, colors.isDark) {
+          Modifier
             .fillMaxWidth()
             .height(130.dp)
-            .testTag("stress_live_canvas")
-        ) {
-          val w = size.width
-          val h = size.height
-          val span = (yMax - yMin).coerceAtLeast(1).toFloat()
-          val totalSlots = (stressState.totalSec - 1).coerceAtLeast(1).toFloat()
+            .drawWithCache {
+              val w = size.width
+              val h = size.height
+              val span = (yMax - yMin).coerceAtLeast(1).toFloat()
+              val totalSlots = (stressState.totalSec - 1).coerceAtLeast(1).toFloat()
+              val gridColor = colors.textSecondary.copy(alpha = 0.18f)
+              val gridStroke = 1.dp.toPx()
+              val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+              val lossColor = colors.accentRed.copy(alpha = 0.85f)
+              val lossStrokeWidth = 2.5.dp.toPx()
+              val lossTop = 6.dp.toPx()
+              val lossBottom = h - 6.dp.toPx()
+              val lossDotCenterY = 10.dp.toPx()
+              val lossDotRadius = 4.dp.toPx()
+              val padV = 9.dp.toPx()
+              val usableH = (h - 18.dp.toPx()).coerceAtLeast(1f)
+              val spikeDotRadius = 5.dp.toPx()
+              val okDotRadius = 3.2.dp.toPx()
 
-          for (i in 0..2) {
-            val y = h * (i / 2f)
-            drawLine(
-              color = colors.textSecondary.copy(alpha = 0.18f),
-              start = Offset(0f, y),
-              end = Offset(w, y),
-              strokeWidth = 1.dp.toPx(),
-              pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-            )
-          }
+              val linePath = Path()
+              val lostXs = ArrayList<Float>()
+              val dotPoints = ArrayList<Pair<Offset, Boolean>>(samples.size)
+              var hasMoved = false
 
-          val linePath = Path()
-          var hasMoved = false
+              samples.forEach { sample ->
+                val x = ((sample.secondIndex - 1).toFloat() / totalSlots) * w
+                val ms = sample.pingMs
+                if (ms == null) {
+                  lostXs.add(x)
+                  hasMoved = false
+                } else {
+                  val normY = (ms - yMin) / span
+                  val y = h - (normY * usableH) - padV
+                  if (!hasMoved) {
+                    linePath.moveTo(x, y)
+                    hasMoved = true
+                  } else {
+                    linePath.lineTo(x, y)
+                  }
+                  dotPoints.add(Offset(x, y) to sample.isSpike)
+                }
+              }
 
-          samples.forEach { sample ->
-            val x = ((sample.secondIndex - 1).toFloat() / totalSlots) * w
-            val ms = sample.pingMs
-            if (ms == null) {
-              // Lost packet red drop marker
-              drawLine(
-                color = colors.accentRed.copy(alpha = 0.85f),
-                start = Offset(x, 6.dp.toPx()),
-                end = Offset(x, h - 6.dp.toPx()),
-                strokeWidth = 2.5.dp.toPx(),
-                cap = StrokeCap.Round
-              )
-              drawCircle(color = colors.accentRed, radius = 4.dp.toPx(), center = Offset(x, 10.dp.toPx()))
-              hasMoved = false
-            } else {
-              val normY = (ms - yMin) / span
-              val y = h - (normY * (h - 18.dp.toPx())) - 9.dp.toPx()
-              if (!hasMoved) {
-                linePath.moveTo(x, y)
-                hasMoved = true
-              } else {
-                linePath.lineTo(x, y)
+              val lineBrush = Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentPurple))
+              val lineStroke = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+
+              onDrawBehind {
+                for (i in 0..2) {
+                  val y = h * (i / 2f)
+                  drawLine(
+                    color = gridColor,
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = gridStroke,
+                    pathEffect = dashEffect
+                  )
+                }
+
+                for (x in lostXs) {
+                  drawLine(
+                    color = lossColor,
+                    start = Offset(x, lossTop),
+                    end = Offset(x, lossBottom),
+                    strokeWidth = lossStrokeWidth,
+                    cap = StrokeCap.Round
+                  )
+                  drawCircle(
+                    color = colors.accentRed,
+                    radius = lossDotRadius,
+                    center = Offset(x, lossDotCenterY)
+                  )
+                }
+
+                drawPath(path = linePath, brush = lineBrush, style = lineStroke)
+
+                for ((pt, isSpike) in dotPoints) {
+                  drawCircle(
+                    color = if (isSpike) colors.accentYellow else colors.accentGreen,
+                    radius = if (isSpike) spikeDotRadius else okDotRadius,
+                    center = pt
+                  )
+                }
               }
             }
-          }
-
-          drawPath(
-            path = linePath,
-            brush = Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentPurple)),
-            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-          )
-
-          samples.forEach { sample ->
-            val ms = sample.pingMs ?: return@forEach
-            val x = ((sample.secondIndex - 1).toFloat() / totalSlots) * w
-            val normY = (ms - yMin) / span
-            val y = h - (normY * (h - 18.dp.toPx())) - 9.dp.toPx()
-            val dotColor = if (sample.isSpike) colors.accentYellow else colors.accentGreen
-            drawCircle(
-              color = dotColor,
-              radius = if (sample.isSpike) 5.dp.toPx() else 3.2.dp.toPx(),
-              center = Offset(x, y)
-            )
-          }
         }
+
+        Box(modifier = chartModifier.testTag("stress_live_canvas"))
 
         Spacer(modifier = Modifier.height(12.dp))
 

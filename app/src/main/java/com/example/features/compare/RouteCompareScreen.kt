@@ -64,11 +64,12 @@ import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
 import com.example.shared.PredictiveBackScaleContainer
 import com.example.ui.theme.LocalRadarColors
+import kotlinx.collections.immutable.ImmutableList
 import kotlin.math.abs
 
 @Composable
 fun RouteCompareScreen(
-  snapshots: List<RouteSnapshot>,
+  snapshots: ImmutableList<RouteSnapshot>,
   hasScannedPops: Boolean,
   usePersianDigits: Boolean,
   onSaveSnapshot: (String, RouteTagPreset) -> Unit,

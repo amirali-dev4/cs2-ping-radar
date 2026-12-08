@@ -108,6 +108,7 @@ import com.example.shared.GlassCard
 import com.example.shared.GlassSkeletonRow
 import com.example.shared.LocalActiveLocale
 import com.example.shared.RadarLogoEmblem
+import com.example.shared.preferredHighFrameRate
 import com.example.shared.rememberRadarHaptics
 import com.example.ui.theme.LocalRadarColors
 import kotlinx.coroutines.delay
@@ -136,7 +137,7 @@ fun HomeScreen(
   var showSearchBar by remember { mutableStateOf(false) }
 
   CyberBackground(
-    modifier = modifier,
+    modifier = modifier.preferredHighFrameRate(),
     showRadarSweep = true,
     radarSweepActive = uiState.scanProgress.isScanning
   ) {
@@ -609,6 +610,14 @@ private fun StartPingActionButton(
       listOf(colors.accentGreen, colors.accentCyan)
     )
   }
+  val scanBrushSteps = remember(colors.accentCyan, colors.accentPurple, colors.accentGreen) {
+    Array(32) { idx ->
+      val t = idx / 31f
+      val c1 = androidx.compose.ui.graphics.lerp(colors.accentCyan, colors.accentPurple, t)
+      val c2 = androidx.compose.ui.graphics.lerp(colors.accentPurple, colors.accentGreen, t)
+      Brush.horizontalGradient(listOf(c1, c2))
+    }
+  }
   val contentTint = if (colors.isDark && phase != ScanButtonPhase.SCANNING) Color(0xFF00141A) else Color.White
   val auraColor = when (phase) {
     ScanButtonPhase.IDLE -> colors.accentCyan
@@ -639,10 +648,9 @@ private fun StartPingActionButton(
           ScanButtonPhase.IDLE -> drawRect(brush = idleBrush)
           ScanButtonPhase.FINISHED -> drawRect(brush = finishedBrush)
           ScanButtonPhase.SCANNING -> {
-            val t = gradientShiftState?.value ?: 0f
-            val c1 = androidx.compose.ui.graphics.lerp(colors.accentCyan, colors.accentPurple, t)
-            val c2 = androidx.compose.ui.graphics.lerp(colors.accentPurple, colors.accentGreen, t)
-            drawRect(brush = Brush.horizontalGradient(listOf(c1, c2)))
+            val t = (gradientShiftState?.value ?: 0f).coerceIn(0f, 1f)
+            val idx = (t * 31f).toInt().coerceIn(0, 31)
+            drawRect(brush = scanBrushSteps[idx])
           }
         }
       }

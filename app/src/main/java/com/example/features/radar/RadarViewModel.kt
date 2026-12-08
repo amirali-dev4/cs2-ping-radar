@@ -26,6 +26,10 @@ import com.example.core.model.UserPreferences
 import com.example.core.network.NetworkStatusHelper
 import com.example.core.network.ScanEvent
 import com.example.core.network.SmartServerAdvisor
+import androidx.compose.runtime.Immutable
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,10 +51,11 @@ sealed interface RadarToast {
   data class ScanDone(val bestPop: SdrPopWithPing?) : RadarToast
 }
 
+@Immutable
 data class RadarUiState(
   val preferences: UserPreferences = UserPreferences(),
-  val allPops: List<SdrPopWithPing> = emptyList(),
-  val filteredPops: List<SdrPopWithPing> = emptyList(),
+  val allPops: ImmutableList<SdrPopWithPing> = persistentListOf(),
+  val filteredPops: ImmutableList<SdrPopWithPing> = persistentListOf(),
   val bestPop: SdrPopWithPing? = null,
   val scanProgress: ScanProgress = ScanProgress(),
   val isRefreshingSdrList: Boolean = false,
@@ -60,7 +65,7 @@ data class RadarUiState(
   val lastScanTimeMillis: Long? = null,
   val isInitialLoading: Boolean = true,
   val smartRecommendation: SmartRecommendation? = null,
-  val routeSnapshots: List<RouteSnapshot> = emptyList()
+  val routeSnapshots: ImmutableList<RouteSnapshot> = persistentListOf()
 )
 
 class RadarViewModel(application: Application) : AndroidViewModel(application) {
@@ -147,7 +152,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       (data.prefs.language == AppLanguage.SYSTEM &&
         java.util.Locale.getDefault().language.equals("fa", ignoreCase = true))
 
-    val sortedAll = sortPops(allWithPing, SortMode.LOWEST_PING, isPersian)
+    val sortedAll = sortPops(allWithPing, SortMode.LOWEST_PING, isPersian).toImmutableList()
     val q = filter.query.trim()
     val filtered = if (filter.continent == Continent.ALL && q.isEmpty() && filter.sortMode == SortMode.LOWEST_PING) {
       sortedAll
@@ -167,6 +172,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         .let { list ->
           if (filter.sortMode == SortMode.LOWEST_PING) list else sortPops(list, filter.sortMode, isPersian)
         }
+        .toImmutableList()
     }
 
     val best = sortedAll.firstOrNull { it.pingResult?.avgPingMs != null }
@@ -185,7 +191,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       lastScanTimeMillis = latestScan,
       isInitialLoading = data.isLoading,
       smartRecommendation = null,
-      routeSnapshots = snapshots
+      routeSnapshots = snapshots.toImmutableList()
     )
   }.flowOn(Dispatchers.Default)
 

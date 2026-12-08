@@ -51,6 +51,7 @@ import com.example.shared.PingStatusChip
 import com.example.ui.theme.LocalRadarColors
 import com.example.ui.theme.numericDisplayFont
 import com.example.ui.theme.pingStatusColor
+import kotlinx.collections.immutable.ImmutableList
 import kotlin.math.abs
 
 @Composable
@@ -131,27 +132,36 @@ fun BentoQuickStatCard(
 
 @Composable
 fun BentoQuickStatsRow(
-  allPops: List<SdrPopWithPing>,
+  allPops: ImmutableList<SdrPopWithPing>,
   usePersianDigits: Boolean,
   modifier: Modifier = Modifier
 ) {
   val colors = LocalRadarColors.current
-  val scannedPops = allPops.mapNotNull { it.pingResult }
-  val reachablePings = scannedPops.mapNotNull { it.avgPingMs }
-  val optimalCount = scannedPops.count { (it.avgPingMs ?: Int.MAX_VALUE) <= 60 }
-  val avgPingText = if (reachablePings.isNotEmpty()) {
-    "${NumberFormatter.formatInt(reachablePings.average().toInt(), usePersianDigits)} ${stringResource(R.string.unit_ms)}"
-  } else {
-    stringResource(R.string.ping_untested)
+  val scannedPops = remember(allPops) { allPops.mapNotNull { it.pingResult } }
+  val optimalCount = remember(scannedPops) {
+    scannedPops.count { (it.avgPingMs ?: Int.MAX_VALUE) <= 60 }
   }
-  val avgStability = if (scannedPops.isNotEmpty()) {
-    scannedPops.map { it.stabilityScore }.average().toInt()
-  } else {
-    null
+  val avgPingValue = remember(scannedPops) {
+    val reachable = scannedPops.mapNotNull { it.avgPingMs }
+    if (reachable.isNotEmpty()) reachable.average().toInt() else null
   }
-  val coverageValue = "${NumberFormatter.formatInt(scannedPops.size, usePersianDigits)}/${
-    NumberFormatter.formatInt(allPops.size, usePersianDigits)
-  }"
+  val avgStability = remember(scannedPops) {
+    if (scannedPops.isNotEmpty()) scannedPops.map { it.stabilityScore }.average().toInt() else null
+  }
+  val unitMs = stringResource(R.string.unit_ms)
+  val untestedLabel = stringResource(R.string.ping_untested)
+  val avgPingText = remember(avgPingValue, usePersianDigits, unitMs, untestedLabel) {
+    if (avgPingValue != null) {
+      "${NumberFormatter.formatInt(avgPingValue, usePersianDigits)} $unitMs"
+    } else {
+      untestedLabel
+    }
+  }
+  val coverageValue = remember(scannedPops.size, allPops.size, usePersianDigits) {
+    "${NumberFormatter.formatInt(scannedPops.size, usePersianDigits)}/${
+      NumberFormatter.formatInt(allPops.size, usePersianDigits)
+    }"
+  }
 
   Row(
     modifier = modifier.fillMaxWidth(),
