@@ -75,6 +75,7 @@
     <string name="map_legend_fair">81–120ms</string>
     <string name="map_legend_high_legacy">120ms+</string>
     <string name="map_cluster_hint">%1$s POPs</string>
+    <string name="map_zoom_level">Zoom: %1$s%%</string>
 
     <!-- Map Origin Presets -->
     <string name="origin_iran">Iran (32.0°, 53.0°)</string>

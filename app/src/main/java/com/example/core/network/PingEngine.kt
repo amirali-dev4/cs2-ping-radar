@@ -42,7 +42,8 @@ class PingEngine(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val samplesPerPop: Int = DEFAULT_SAMPLES,
   private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
-  private val maxConcurrency: Int = DEFAULT_CONCURRENCY
+  private val maxConcurrency: Int = DEFAULT_CONCURRENCY,
+  private val sampleSpacingMs: Long = DEFAULT_SAMPLE_SPACING_MS
 ) {
 
   suspend fun probePop(
@@ -99,6 +100,9 @@ class PingEngine(
     }
 
     repeat((samplesPerPop - 1).coerceAtLeast(0)) {
+      if (sampleSpacingMs > 0L) {
+        delay(sampleSpacingMs)
+      }
       val rtt = prober.probeUdpOnce(
         ip = activeRelay.ip,
         port = activeRelay.port,
@@ -267,7 +271,8 @@ class PingEngine(
   companion object {
     const val DEFAULT_SAMPLES = 3
     const val DEFAULT_TIMEOUT_MS = 2000
-    const val DEFAULT_CONCURRENCY = 6
+    const val DEFAULT_CONCURRENCY = 4
+    const val DEFAULT_SAMPLE_SPACING_MS = 100L
     const val MAX_RELAY_FALLBACKS = 2
     const val DEFAULT_STRESS_DURATION_SEC = 20
     const val DEFAULT_STRESS_INTERVAL_MS = 1000L

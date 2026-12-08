@@ -338,7 +338,8 @@ class PingEngineUnitTest {
   }
 
   @Test
-  fun `calculateStabilityScore gives 70-80 for 13ms jitter and only drops below 50 on loss or extreme jitter`() {
+  fun `calculateStabilityScore gives 100 for 0ms jitter, 70-80 for 13ms jitter and only drops below 50 on loss or extreme jitter`() {
+    val zeroJitter = PingEngine.calculateStabilityScore(avgPingMs = 90, jitterMs = 0, packetLossPercent = 0)
     val lowJitterLowPing = PingEngine.calculateStabilityScore(avgPingMs = 35, jitterMs = 1, packetLossPercent = 0)
     val lowJitterHighPing = PingEngine.calculateStabilityScore(avgPingMs = 280, jitterMs = 2, packetLossPercent = 0)
     val mildJitter = PingEngine.calculateStabilityScore(avgPingMs = 120, jitterMs = 8, packetLossPercent = 0)
@@ -347,6 +348,7 @@ class PingEngineUnitTest {
     val extreme35ms = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 35, packetLossPercent = 0)
     val withLoss = PingEngine.calculateStabilityScore(avgPingMs = 50, jitterMs = 2, packetLossPercent = 33)
 
+    assertEquals(100, zeroJitter)
     assertTrue("Expected 95+ for 1ms jitter, got $lowJitterLowPing", lowJitterLowPing >= 95)
     assertTrue("Expected 90+ for 2ms jitter even at 280ms ping, got $lowJitterHighPing", lowJitterHighPing >= 90)
     assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 82..94)
@@ -598,6 +600,32 @@ class PingEngineUnitTest {
     assertEquals("fra", rec!!.pop.pop.id)
     assertTrue(rec.usedHourWindow)
     assertEquals(2, rec.sampleCount)
+  }
+
+  @Test
+  fun `SmartServerAdvisor prefers fast live POP over slower unstable POP despite older history noise`() {
+    val now = 1_700_000_000_000L
+    val fra = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult("fra", "1.1.1.1", 27015, 86, 3, 0, PingStatus.FAIR, 96, now)
+    )
+    val mad = SdrPopWithPing(
+      pop = samplePop("mad"),
+      pingResult = PingResult("mad", "2.2.2.2", 27015, 129, 22, 33, PingStatus.HIGH, 18, now)
+    )
+
+    val history = listOf(
+      PingHistoryEntity(popId = "fra", timestampMillis = now - 120_000L, pingMs = 118, jitterMs = 59, packetLossPercent = 67),
+      PingHistoryEntity(popId = "fra", timestampMillis = now - 30_000L, pingMs = 86, jitterMs = 3, packetLossPercent = 0),
+      PingHistoryEntity(popId = "mad", timestampMillis = now - 120_000L, pingMs = 130, jitterMs = 20, packetLossPercent = 33),
+      PingHistoryEntity(popId = "mad", timestampMillis = now - 60_000L, pingMs = 128, jitterMs = 22, packetLossPercent = 33),
+      PingHistoryEntity(popId = "mad", timestampMillis = now - 30_000L, pingMs = 129, jitterMs = 22, packetLossPercent = 33)
+    )
+
+    val rec = SmartServerAdvisor.recommend(listOf(mad, fra), history, nowMillis = now)
+    assertNotNull(rec)
+    assertEquals("fra", rec!!.pop.pop.id)
+    assertTrue(rec.expectedPingMs < 105)
   }
 
   @Test

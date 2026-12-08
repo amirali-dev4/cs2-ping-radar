@@ -384,10 +384,17 @@ fun BestPopHeroCard(
           }
           Spacer(modifier = Modifier.height(10.dp))
           if (ping != null) {
+            val lossPart = if (ping.packetLossPercent > 0) {
+              "  •  ${stringResource(R.string.detail_packet_loss)}: ${
+                NumberFormatter.formatInt(ping.packetLossPercent, usePersianDigits)
+              }${stringResource(R.string.unit_percent)}"
+            } else {
+              ""
+            }
             Text(
               text = "${stringResource(R.string.detail_jitter)}: ${
                 NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)
-              } ${stringResource(R.string.unit_ms)}  •  ${stringResource(R.string.detail_stability_score)}: ${
+              } ${stringResource(R.string.unit_ms)}$lossPart  •  ${stringResource(R.string.detail_stability_score)}: ${
                 NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)
               }${stringResource(R.string.unit_percent)}",
               style = MaterialTheme.typography.labelMedium,

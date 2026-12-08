@@ -28,13 +28,20 @@ object SmartServerAdvisor {
     val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
     val currentHour = cal.get(Calendar.HOUR_OF_DAY)
     val historyByPop = history24h.groupBy { it.popId }
+    val anyLiveReachable = allPops.any { it.pingResult?.avgPingMs != null }
 
     var bestRec: SmartRecommendation? = null
     var bestScore = Double.MAX_VALUE
 
     allPops.forEach { item ->
       val livePing = item.pingResult
+      // Never recommend a currently offline POP when at least one reachable POP exists
+      if (anyLiveReachable && livePing != null && livePing.avgPingMs == null) {
+        return@forEach
+      }
+
       val popHistory = historyByPop[item.pop.id].orEmpty()
+        .sortedByDescending { it.timestampMillis }
       val validHistory = popHistory.filter { it.pingMs != null }
 
       val hourWindowSamples = popHistory.filter { sample ->
@@ -44,28 +51,41 @@ object SmartServerAdvisor {
       val validWindowSamples = hourWindowSamples.filter { it.pingMs != null }
 
       val usedHourWindow = validWindowSamples.size >= 2
-      val activeSamples = if (usedHourWindow) hourWindowSamples else popHistory
+      val activeSamples = (if (usedHourWindow) hourWindowSamples else popHistory).take(8)
       val validActive = activeSamples.filter { it.pingMs != null }
 
       val sampleCount = validActive.size + if (livePing?.avgPingMs != null && validActive.isEmpty()) 1 else 0
       if (validActive.isEmpty() && livePing?.avgPingMs == null) return@forEach
 
-      val expectedPingMs = if (validActive.isNotEmpty()) {
-        validActive.mapNotNull { it.pingMs }.average().roundToInt()
+      val historyPingAvg = if (validActive.isNotEmpty()) {
+        validActive.mapNotNull { it.pingMs }.average()
       } else {
-        livePing?.avgPingMs ?: return@forEach
+        null
+      }
+      val livePingMs = livePing?.avgPingMs?.toDouble()
+      val expectedPingMs = when {
+        livePingMs != null && historyPingAvg != null -> (livePingMs * 0.65 + historyPingAvg * 0.35).roundToInt()
+        livePingMs != null -> livePingMs.roundToInt()
+        historyPingAvg != null -> historyPingAvg.roundToInt()
+        else -> return@forEach
       }
 
-      val avgJitter = if (validActive.isNotEmpty()) {
-        validActive.map { it.jitterMs }.average().roundToInt()
-      } else {
-        livePing?.jitterMs ?: 0
+      val historyJitterAvg = if (validActive.isNotEmpty()) validActive.map { it.jitterMs }.average() else null
+      val avgJitter = when {
+        livePing?.avgPingMs != null && historyJitterAvg != null ->
+          (livePing.jitterMs * 0.65 + historyJitterAvg * 0.35).roundToInt()
+        livePing?.avgPingMs != null -> livePing.jitterMs
+        historyJitterAvg != null -> historyJitterAvg.roundToInt()
+        else -> 0
       }
 
-      val avgLoss = if (activeSamples.isNotEmpty()) {
-        activeSamples.map { it.packetLossPercent }.average().roundToInt()
-      } else {
-        livePing?.packetLossPercent ?: 0
+      val historyLossAvg = if (activeSamples.isNotEmpty()) activeSamples.map { it.packetLossPercent }.average() else null
+      val avgLoss = when {
+        livePing?.avgPingMs != null && historyLossAvg != null ->
+          (livePing.packetLossPercent * 0.65 + historyLossAvg * 0.35).roundToInt()
+        livePing?.avgPingMs != null -> livePing.packetLossPercent
+        historyLossAvg != null -> historyLossAvg.roundToInt()
+        else -> 0
       }
 
       val stability = PingEngine.calculateStabilityScore(expectedPingMs, avgJitter, avgLoss)
@@ -76,8 +96,8 @@ object SmartServerAdvisor {
       }
 
       val deltaFrom24h = expectedPingMs - avg24hPing
-      // Weighted composite score: lower latency + higher stability + fewer drops wins
-      val composite = expectedPingMs + (100 - stability) * 1.45 + avgLoss * 4.0
+      // Weighted composite score: lowest latency primary, bounded stability & packet-loss penalties
+      val composite = expectedPingMs + (100 - stability) * 0.55 + avgLoss * 1.5
 
       if (composite < bestScore) {
         bestScore = composite

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -223,12 +224,26 @@ fun WorldMapScreen(
           label = stringResource(R.string.map_legend_timeout)
         )
         Spacer(modifier = Modifier.weight(1f))
-        Text(
-          text = "${NumberFormatter.formatInt((mapState.zoom * 100f).roundToInt(), prefs.usePersianDigits)}%",
-          style = MaterialTheme.typography.labelSmall,
-          color = colors.accentCyan,
-          fontWeight = FontWeight.Bold
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ZoomIn,
+            contentDescription = null,
+            tint = colors.accentCyan,
+            modifier = Modifier.size(14.dp)
+          )
+          Text(
+            text = stringResource(
+              R.string.map_zoom_level,
+              NumberFormatter.formatInt((mapState.zoom * 100f).roundToInt(), prefs.usePersianDigits)
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.accentCyan,
+            fontWeight = FontWeight.Bold
+          )
+        }
       }
 
       // Region Focus Presets
@@ -520,10 +535,17 @@ private fun MapPopOverlayCard(
       ) {
         PingStatusChip(status = item.effectiveStatus)
         if (ping != null) {
+          val lossPart = if (ping.packetLossPercent > 0) {
+            "  •  ${stringResource(R.string.detail_packet_loss)}: ${
+              NumberFormatter.formatInt(ping.packetLossPercent, usePersianDigits)
+            }${stringResource(R.string.unit_percent)}"
+          } else {
+            ""
+          }
           Text(
             text = "${stringResource(R.string.detail_jitter)}: ${
               NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)
-            } ${stringResource(R.string.unit_ms)}  •  ${stringResource(R.string.detail_stability_score)}: ${
+            } ${stringResource(R.string.unit_ms)}$lossPart  •  ${stringResource(R.string.detail_stability_score)}: ${
               NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)
             }${stringResource(R.string.unit_percent)}",
             style = MaterialTheme.typography.labelSmall,

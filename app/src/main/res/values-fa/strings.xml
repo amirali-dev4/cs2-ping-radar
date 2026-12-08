@@ -75,6 +75,7 @@
     <string name="map_legend_fair">۸۱–۱۲۰ms</string>
     <string name="map_legend_high_legacy">۱۲۰ms+</string>
     <string name="map_cluster_hint">%1$s گره</string>
+    <string name="map_zoom_level">بزرگ‌نمایی: %1$s٪</string>
 
     <!-- Map Origin Presets -->
     <string name="origin_iran">ایران (۳۲.۰°, ۵۳.۰°)</string>
