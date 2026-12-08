@@ -68,9 +68,9 @@ data class MapViewportState(
   val geoFeatures: List<GeoProjectedFeature> = emptyList(),
   val staticPaths: StaticWorldPaths? = null,
   val isGeoLoaded: Boolean = false,
-  val zoom: Float = 1.0f,
+  val zoom: Float = MapViewModel.INITIAL_TACTICAL_ZOOM,
   val pan: Offset = Offset.Zero,
-  val activePresetId: String = "all",
+  val activePresetId: String = "tactical",
   val selectedPopId: String? = null,
   val sheetDismissed: Boolean = false,
   val canvasSize: IntSize = IntSize.Zero
@@ -90,6 +90,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
   private var pathBuildJob: Job? = null
 
+  private var initialFramingApplied = false
+
   init {
     viewModelScope.launch {
       val features = geoRepository.loadProjectedFeatures()
@@ -103,7 +105,22 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onCanvasSizeChanged(size: IntSize) {
     if (_state.value.canvasSize == size) return
-    _state.update { it.copy(canvasSize = size) }
+    _state.update { current ->
+      val shouldApplyInitialPan = !initialFramingApplied && size.width > 0 && size.height > 0
+      val initialPan = if (shouldApplyInitialPan) {
+        initialFramingApplied = true
+        EqualEarthProjection.calculatePanToCenter(
+          latDeg = 28.0,
+          lonDeg = 34.0,
+          width = size.width.toFloat(),
+          height = size.height.toFloat(),
+          zoom = current.zoom
+        )
+      } else {
+        current.pan
+      }
+      current.copy(canvasSize = size, pan = initialPan)
+    }
     val features = _state.value.geoFeatures
     if (features.isNotEmpty() && size.width > 0 && size.height > 0) {
       scheduleBackgroundPathBuild(features, size)
@@ -360,6 +377,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
   companion object {
     const val MIN_ZOOM = 1.0f   // 100%
     const val MAX_ZOOM = 3.2f   // 320%
+    const val INITIAL_TACTICAL_ZOOM = 1.48f
 
     /**
      * Computes deterministic Quadratic Bézier control point for a POP routing arc
@@ -378,10 +396,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
       val midY = (start.y + end.y) / 2f
 
       val hash = abs(popId.hashCode())
-      // Deterministic variance in [-1f, +1f] and lift factor in [0.18f, 0.40f]
+      // Deterministic variance in [-1f, +1f] and lift factor in [0.24f, 0.44f]
       val signedJitter = ((hash % 201) - 100) / 100f
-      val liftFraction = 0.18f + ((hash / 201) % 23) * 0.01f
-      val archLift = (dist * liftFraction).coerceAtMost(canvasHeight * 0.34f)
+      val liftFraction = 0.24f + ((hash / 201) % 21) * 0.01f
+      val archLift = (dist * liftFraction).coerceIn(22f, canvasHeight * 0.36f)
 
       // Unit perpendicular vector to the start->end segment
       val perpX = -dy / dist

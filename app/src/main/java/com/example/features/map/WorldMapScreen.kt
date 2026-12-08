@@ -260,7 +260,7 @@ fun WorldMapScreen(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 6.dp)
+          .padding(horizontal = 8.dp, vertical = 4.dp)
           .clip(RoundedCornerShape(24.dp))
           .background(
             Brush.radialGradient(

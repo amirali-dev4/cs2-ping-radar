@@ -68,9 +68,10 @@ object EqualEarthProjection {
 
   fun fitSize(width: Float, height: Float): Pair<Float, Float> {
     if (width <= 0f || height <= 0f) return 0f to 0f
-    val paddingRatio = 0.96f
-    val availW = width * paddingRatio
-    val availH = height * paddingRatio
+    val isPortrait = height > width
+    val widthRatio = if (isPortrait) 1.08f else 0.98f
+    val availW = width * widthRatio
+    val availH = height * 0.96f
     val fitW = min(availW, availH * ASPECT_RATIO)
     val fitH = fitW / ASPECT_RATIO
     return fitW to fitH
@@ -134,8 +135,8 @@ object EqualEarthProjection {
 
   fun clampPan(pan: Offset, width: Float, height: Float, zoom: Float): Offset {
     val (fitW, fitH) = fitSize(width, height)
-    val maxPanX = (fitW * zoom * 0.52f).coerceAtLeast(0f)
-    val maxPanY = (fitH * zoom * 0.52f).coerceAtLeast(0f)
+    val maxPanX = ((fitW * zoom - width) / 2f + width * 0.14f).coerceAtLeast(fitW * zoom * 0.18f)
+    val maxPanY = ((fitH * zoom - height) / 2f + height * 0.14f).coerceAtLeast(fitH * zoom * 0.18f)
     return Offset(
       x = pan.x.coerceIn(-maxPanX, maxPanX),
       y = pan.y.coerceIn(-maxPanY, maxPanY)

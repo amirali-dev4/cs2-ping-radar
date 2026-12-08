@@ -330,18 +330,22 @@ class PingEngineUnitTest {
   }
 
   @Test
-  fun `calculateStabilityScore gives 90 plus for 1 to 2ms jitter and drops on loss or high jitter`() {
+  fun `calculateStabilityScore gives 70-80 for 13ms jitter and only drops below 50 on loss or extreme jitter`() {
     val lowJitterLowPing = PingEngine.calculateStabilityScore(avgPingMs = 35, jitterMs = 1, packetLossPercent = 0)
     val lowJitterHighPing = PingEngine.calculateStabilityScore(avgPingMs = 280, jitterMs = 2, packetLossPercent = 0)
     val mildJitter = PingEngine.calculateStabilityScore(avgPingMs = 120, jitterMs = 8, packetLossPercent = 0)
-    val highJitter = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 25, packetLossPercent = 0)
+    val moderate13ms = PingEngine.calculateStabilityScore(avgPingMs = 89, jitterMs = 13, packetLossPercent = 0)
+    val high25ms = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 25, packetLossPercent = 0)
+    val extreme35ms = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 35, packetLossPercent = 0)
     val withLoss = PingEngine.calculateStabilityScore(avgPingMs = 50, jitterMs = 2, packetLossPercent = 33)
 
-    assertTrue("Expected 90+ for 1ms jitter, got $lowJitterLowPing", lowJitterLowPing >= 95)
+    assertTrue("Expected 95+ for 1ms jitter, got $lowJitterLowPing", lowJitterLowPing >= 95)
     assertTrue("Expected 90+ for 2ms jitter even at 280ms ping, got $lowJitterHighPing", lowJitterHighPing >= 90)
-    assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 80..92)
-    assertTrue("Expected significant drop for 25ms jitter, got $highJitter", highJitter <= 55)
-    assertTrue("Expected significant drop for 33% packet loss, got $withLoss", withLoss <= 50)
+    assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 82..94)
+    assertTrue("Expected 70-80 for 13ms jitter, got $moderate13ms", moderate13ms in 70..80)
+    assertTrue("Expected >= 50 for 25ms jitter, got $high25ms", high25ms in 50..68)
+    assertTrue("Expected < 50 for 35ms extreme jitter, got $extreme35ms", extreme35ms < 50)
+    assertTrue("Expected <= 50 for 33% packet loss, got $withLoss", withLoss <= 50)
   }
 
   @Test

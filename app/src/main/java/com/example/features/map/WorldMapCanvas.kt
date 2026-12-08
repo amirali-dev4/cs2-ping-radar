@@ -766,25 +766,42 @@ private fun DrawScope.drawAnimatedBezierArc(
   particleTravel: Float
 ) {
   val isActiveProbe = arc.isActiveProbe
-  val particleCount = if (isActiveProbe) 3 else 1
+  val particleCount = if (isActiveProbe) 3 else 2
 
+  // Wide outer neon bloom
   drawPath(
     path = arc.path,
-    color = arc.arcColor.copy(alpha = if (isActiveProbe) 0.22f else 0.12f),
-    style = Stroke(width = (if (isActiveProbe) 10 else 7).dp.toPx(), cap = StrokeCap.Round)
+    color = colors.accentCyan.copy(alpha = if (isActiveProbe) 0.28f else 0.22f),
+    style = Stroke(width = (if (isActiveProbe) 16 else 14).dp.toPx(), cap = StrokeCap.Round)
   )
+  // Mid focused glow halo
   drawPath(
     path = arc.path,
-    brush = Brush.linearGradient(listOf(colors.accentPurple, colors.accentCyan, arc.arcColor)),
-    style = Stroke(width = (if (isActiveProbe) 2.2 else 1.7).dp.toPx(), cap = StrokeCap.Round)
+    brush = Brush.linearGradient(
+      listOf(
+        colors.accentPurple.copy(alpha = 0.55f),
+        colors.accentCyan.copy(alpha = 0.62f),
+        arc.arcColor.copy(alpha = 0.55f)
+      )
+    ),
+    style = Stroke(width = (if (isActiveProbe) 7.5 else 6.5).dp.toPx(), cap = StrokeCap.Round)
   )
+  // Bright core energy route
   drawPath(
     path = arc.path,
-    color = Color.White.copy(alpha = if (isActiveProbe) 0.72f else 0.45f),
+    brush = Brush.linearGradient(
+      listOf(colors.accentPurple, Color(0xFF00F5D4), arc.arcColor)
+    ),
+    style = Stroke(width = (if (isActiveProbe) 3.4 else 3.0).dp.toPx(), cap = StrokeCap.Round)
+  )
+  // High-contrast animated dashed energy pulse
+  drawPath(
+    path = arc.path,
+    color = Color.White.copy(alpha = if (isActiveProbe) 0.95f else 0.88f),
     style = Stroke(
-      width = 1.2.dp.toPx(),
+      width = 1.8.dp.toPx(),
       cap = StrokeCap.Round,
-      pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 16f), -arcPhase)
+      pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 14f), -arcPhase)
     )
   )
 
@@ -799,10 +816,15 @@ private fun DrawScope.drawAnimatedBezierArc(
       t * t * arc.endPt.y
     val pos = Offset(px, py)
 
-    val glowRadius = (if (isActiveProbe) 10.5 else 8.5).dp.toPx()
+    val glowRadius = (if (isActiveProbe) 14.0 else 12.5).dp.toPx()
     drawCircle(
       brush = Brush.radialGradient(
-        colors = listOf(Color.White, colors.accentCyan.copy(alpha = 0.85f), Color.Transparent),
+        colors = listOf(
+          Color.White,
+          Color(0xFF00F5D4).copy(alpha = 0.92f),
+          colors.accentPurple.copy(alpha = 0.35f),
+          Color.Transparent
+        ),
         center = pos,
         radius = glowRadius
       ),
@@ -811,7 +833,7 @@ private fun DrawScope.drawAnimatedBezierArc(
     )
     drawCircle(
       color = Color.White,
-      radius = (if (isActiveProbe) 3.0 else 2.4).dp.toPx(),
+      radius = (if (isActiveProbe) 3.8 else 3.4).dp.toPx(),
       center = pos
     )
   }
