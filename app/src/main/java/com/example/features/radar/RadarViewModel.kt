@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.core.data.local.PingHistoryEntity
 import com.example.core.data.local.PreferencesRepository
 import com.example.core.data.local.RadarDatabase
 import com.example.core.data.repository.SdrRepository
@@ -13,13 +14,18 @@ import com.example.core.model.Continent
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RouteSnapshot
+import com.example.core.model.RouteTagPreset
 import com.example.core.model.ScanProgress
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrPopWithPing
+import com.example.core.model.SmartRecommendation
 import com.example.core.model.SortMode
+import com.example.core.model.StressTestUiState
 import com.example.core.model.UserPreferences
 import com.example.core.network.NetworkStatusHelper
 import com.example.core.network.ScanEvent
+import com.example.core.network.SmartServerAdvisor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +35,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -49,7 +56,9 @@ data class RadarUiState(
   val sortMode: SortMode = SortMode.LOWEST_PING,
   val searchQuery: String = "",
   val lastScanTimeMillis: Long? = null,
-  val isInitialLoading: Boolean = true
+  val isInitialLoading: Boolean = true,
+  val smartRecommendation: SmartRecommendation? = null,
+  val routeSnapshots: List<RouteSnapshot> = emptyList()
 )
 
 class RadarViewModel(application: Application) : AndroidViewModel(application) {
@@ -66,10 +75,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
   private val searchQueryFlow = MutableStateFlow("")
   private val isInitialLoadingFlow = MutableStateFlow(true)
 
+  private val _stressTestState = MutableStateFlow(StressTestUiState())
+  val stressTestState: StateFlow<StressTestUiState> = _stressTestState.asStateFlow()
+
   private val _toastEvents = MutableSharedFlow<RadarToast>(extraBufferCapacity = 8)
   val toastEvents: SharedFlow<RadarToast> = _toastEvents.asSharedFlow()
 
   private var scanJob: Job? = null
+  private var stressTestJob: Job? = null
   private var autoRefreshJob: Job? = null
 
   private val filterAndScanFlow = combine(
@@ -92,7 +105,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     DataBundle(prefs, pops, cachedPings, isLoading, isRefreshingSdr)
   }
 
-  val uiState: StateFlow<RadarUiState> = combine(dataFlow, filterAndScanFlow) { data, filter ->
+  private val telemetryFlow = combine(
+    sdrRepo.observeAll24hHistoryEntities(),
+    sdrRepo.observeRouteSnapshots()
+  ) { history24h, snapshots ->
+    history24h to snapshots
+  }
+
+  val uiState: StateFlow<RadarUiState> = combine(
+    dataFlow,
+    filterAndScanFlow,
+    telemetryFlow
+  ) { data, filter, (history24h, snapshots) ->
     val allWithPing = data.pops.map { pop ->
       SdrPopWithPing(
         pop = pop,
@@ -125,6 +149,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       .minByOrNull { it.pingResult?.avgPingMs ?: Int.MAX_VALUE }
 
     val latestScan = allWithPing.mapNotNull { it.pingResult?.lastTestedAt }.maxOrNull()
+    val smartRec = SmartServerAdvisor.recommend(
+      allPops = allWithPing,
+      history24h = history24h
+    )
 
     RadarUiState(
       preferences = data.prefs,
@@ -137,7 +165,9 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       sortMode = filter.sortMode,
       searchQuery = filter.query,
       lastScanTimeMillis = latestScan,
-      isInitialLoading = data.isLoading
+      isInitialLoading = data.isLoading,
+      smartRecommendation = smartRec,
+      routeSnapshots = snapshots
     )
   }.stateIn(
     scope = viewModelScope,
@@ -304,6 +334,53 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
   fun observePopHistory(popId: String): Flow<List<PingHistoryPoint>> =
     sdrRepo.observe24hHistory(popId)
+
+  fun startStressTest(popId: String) {
+    val context = getApplication<Application>()
+    if (!NetworkStatusHelper.isNetworkAvailable(context)) {
+      _toastEvents.tryEmit(RadarToast.MessageRes(R.string.error_no_internet))
+      return
+    }
+    val target = uiState.value.allPops.firstOrNull { it.pop.id == popId }?.pop ?: return
+    stressTestJob?.cancel()
+    stressTestJob = viewModelScope.launch {
+      try {
+        sdrRepo.runLiveStressTest(target).collect { state ->
+          _stressTestState.value = state
+        }
+      } finally {
+        if (_stressTestState.value.isRunning) {
+          _stressTestState.value = _stressTestState.value.copy(isRunning = false)
+        }
+      }
+    }
+  }
+
+  fun stopStressTest() {
+    stressTestJob?.cancel()
+    stressTestJob = null
+    _stressTestState.value = _stressTestState.value.copy(isRunning = false)
+  }
+
+  fun saveRouteSnapshot(tagName: String, preset: RouteTagPreset) {
+    val currentPops = uiState.value.allPops
+    if (currentPops.none { it.pingResult != null }) {
+      _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_no_scan_to_save))
+      return
+    }
+    viewModelScope.launch {
+      val id = sdrRepo.saveRouteSnapshot(tagName = tagName, preset = preset, pops = currentPops)
+      if (id != null) {
+        _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_snapshot_saved, listOf(tagName)))
+      }
+    }
+  }
+
+  fun deleteRouteSnapshot(id: Long) {
+    viewModelScope.launch {
+      sdrRepo.deleteRouteSnapshot(id)
+    }
+  }
 
   fun setContinentFilter(continent: Continent) {
     selectedContinentFlow.value = continent

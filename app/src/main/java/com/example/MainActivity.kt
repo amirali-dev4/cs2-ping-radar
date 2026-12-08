@@ -54,6 +54,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.core.model.AppThemeMode
 import com.example.core.util.NumberFormatter
+import com.example.features.compare.RouteCompareScreen
 import com.example.features.detail.ServerDetailScreen
 import com.example.features.home.HomeScreen
 import com.example.features.map.WorldMapScreen
@@ -74,6 +75,7 @@ object RadarRoutes {
   const val HOME = "home"
   const val MAP = "map"
   const val SETTINGS = "settings"
+  const val COMPARE = "compare"
   const val DETAIL_PATTERN = "detail/{popId}"
   fun detail(popId: String) = "detail/$popId"
 }
@@ -187,6 +189,7 @@ fun CS2PingRadarApp(
   viewModel: RadarViewModel = viewModel()
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val stressState by viewModel.stressTestState.collectAsStateWithLifecycle()
   val isDark = uiState.preferences.themeMode == AppThemeMode.DARK
 
   ProvideAppLocale(appLanguage = uiState.preferences.language) {
@@ -377,6 +380,9 @@ fun CS2PingRadarApp(
                     onPopClick = { popId ->
                       navController.navigate(RadarRoutes.detail(popId))
                     },
+                    onOpenCompare = {
+                      navController.navigate(RadarRoutes.COMPARE)
+                    },
                     onOpenSettings = {
                       navController.navigate(RadarRoutes.SETTINGS) {
                         popUpTo(navController.graph.findStartDestination().id) {
@@ -386,6 +392,17 @@ fun CS2PingRadarApp(
                         restoreState = true
                       }
                     }
+                  )
+                }
+
+                composable(RadarRoutes.COMPARE) {
+                  RouteCompareScreen(
+                    snapshots = uiState.routeSnapshots,
+                    hasScannedPops = uiState.allPops.any { it.pingResult != null },
+                    usePersianDigits = uiState.preferences.usePersianDigits,
+                    onSaveSnapshot = viewModel::saveRouteSnapshot,
+                    onDeleteSnapshot = viewModel::deleteRouteSnapshot,
+                    onBack = { navController.popBackStack() }
                   )
                 }
 
@@ -429,9 +446,12 @@ fun CS2PingRadarApp(
                     ServerDetailScreen(
                       popWithPing = item,
                       historyFlow = historyFlow,
+                      stressState = stressState,
                       usePersianDigits = uiState.preferences.usePersianDigits,
                       onBack = { navController.popBackStack() },
                       onRetest = { viewModel.retestPop(popId) },
+                      onStartStressTest = { viewModel.startStressTest(popId) },
+                      onStopStressTest = viewModel::stopStressTest,
                       onShowCopiedToast = { endpoint ->
                         scope.launch {
                           snackbarHostState.showSnackbar(

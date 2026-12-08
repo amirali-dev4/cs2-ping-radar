@@ -33,8 +33,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Search
@@ -100,6 +102,7 @@ fun HomeScreen(
   onSelectSortMode: (SortMode) -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onPopClick: (String) -> Unit,
+  onOpenCompare: () -> Unit,
   onOpenSettings: () -> Unit,
   modifier: Modifier = Modifier
 ) {
@@ -124,6 +127,7 @@ fun HomeScreen(
             showSearchBar = !showSearchBar
             if (!showSearchBar) onSearchQueryChange("")
           },
+          onOpenCompare = onOpenCompare,
           onOpenSettings = onOpenSettings
         )
 
@@ -235,6 +239,14 @@ fun HomeScreen(
                 usePersianDigits = uiState.preferences.usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }
               )
+              uiState.smartRecommendation?.let { rec ->
+                SmartRecommendationCard(
+                  recommendation = rec,
+                  isPersian = localeInfo.isPersian,
+                  usePersianDigits = uiState.preferences.usePersianDigits,
+                  onClick = { onPopClick(rec.pop.pop.id) }
+                )
+              }
               ValveSdrInfoBanner()
               SortAndRegionSection(
                 selectedContinent = uiState.selectedContinent,
@@ -280,6 +292,17 @@ fun HomeScreen(
                 usePersianDigits = uiState.preferences.usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }
               )
+            }
+
+            if (uiState.smartRecommendation != null) {
+              item(key = "smart_advisor") {
+                SmartRecommendationCard(
+                  recommendation = uiState.smartRecommendation,
+                  isPersian = localeInfo.isPersian,
+                  usePersianDigits = uiState.preferences.usePersianDigits,
+                  onClick = { onPopClick(uiState.smartRecommendation.pop.pop.id) }
+                )
+              }
             }
 
             item(key = "sdr_info_banner") {
@@ -416,6 +439,7 @@ private fun HomeHeader(
   uiState: RadarUiState,
   showSearchBar: Boolean,
   onToggleSearch: () -> Unit,
+  onOpenCompare: () -> Unit,
   onOpenSettings: () -> Unit
 ) {
   val colors = LocalRadarColors.current
@@ -466,6 +490,19 @@ private fun HomeHeader(
     }
 
     IconButton(
+      onClick = onOpenCompare,
+      modifier = Modifier
+        .minimumInteractiveComponentSize()
+        .testTag("home_compare_button")
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.CompareArrows,
+        contentDescription = stringResource(R.string.cd_compare_routes),
+        tint = colors.accentPurple
+      )
+    }
+
+    IconButton(
       onClick = onToggleSearch,
       modifier = Modifier
         .minimumInteractiveComponentSize()
@@ -489,6 +526,88 @@ private fun HomeHeader(
         contentDescription = stringResource(R.string.cd_settings),
         tint = colors.textPrimary
       )
+    }
+  }
+}
+
+@Composable
+private fun SmartRecommendationCard(
+  recommendation: com.example.core.model.SmartRecommendation,
+  isPersian: Boolean,
+  usePersianDigits: Boolean,
+  onClick: () -> Unit
+) {
+  val colors = LocalRadarColors.current
+  val pop = recommendation.pop.pop
+  val formattedHour = "${NumberFormatter.formatInt(recommendation.targetHour, usePersianDigits).padStart(2, '0')}:00"
+  val samplesStr = NumberFormatter.formatInt(recommendation.sampleCount, usePersianDigits)
+  val expectedPingStr = NumberFormatter.formatInt(recommendation.expectedPingMs, usePersianDigits)
+  val stabilityStr = NumberFormatter.formatInt(recommendation.hourlyStabilityScore, usePersianDigits)
+
+  GlassCard(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("smart_recommendation_card"),
+    cornerRadius = 18.dp,
+    glowColor = colors.accentPurple,
+    onClick = onClick
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.AutoAwesome,
+        contentDescription = null,
+        tint = colors.accentPurple,
+        modifier = Modifier.size(22.dp)
+      )
+      Spacer(modifier = Modifier.width(10.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = stringResource(R.string.advisor_badge),
+          style = MaterialTheme.typography.labelSmall,
+          color = colors.accentPurple,
+          fontWeight = FontWeight.Bold
+        )
+        Text(
+          text = "${pop.flag} ${pop.localizedDisplayTitle(isPersian)}",
+          style = MaterialTheme.typography.titleMedium,
+          color = colors.textPrimary,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+        Text(
+          text = if (recommendation.usedHourWindow) {
+            stringResource(R.string.advisor_window_insight, samplesStr, formattedHour, stabilityStr)
+          } else {
+            stringResource(R.string.advisor_24h_insight, samplesStr, stabilityStr)
+          },
+          style = MaterialTheme.typography.labelSmall,
+          color = colors.textSecondary
+        )
+      }
+      Spacer(modifier = Modifier.width(8.dp))
+      Column(horizontalAlignment = Alignment.End) {
+        Text(
+          text = "$expectedPingStr ${stringResource(R.string.unit_ms)}",
+          style = MaterialTheme.typography.titleMedium,
+          color = colors.accentCyan,
+          fontWeight = FontWeight.Bold
+        )
+        if (recommendation.deltaFrom24hMs != 0) {
+          val sign = if (recommendation.deltaFrom24hMs > 0) "+" else "-"
+          val deltaVal = NumberFormatter.formatInt(kotlin.math.abs(recommendation.deltaFrom24hMs), usePersianDigits)
+          Text(
+            text = "$sign$deltaVal ms vs 24h",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (recommendation.deltaFrom24hMs <= 0) colors.accentGreen else colors.accentYellow
+          )
+        }
+      }
     }
   }
 }

@@ -158,4 +158,41 @@
     <string name="cd_map_pin">Map marker for POP %1$s</string>
     <string name="cd_copy_ip">Copy relay IP and port</string>
     <string name="cd_retest_pop">Re-test POP latency</string>
+    <string name="cd_compare_routes">Compare ISP routes</string>
+
+    <!-- Live 20s Match Stress Test -->
+    <string name="stress_badge">LIVE MATCH SIMULATION</string>
+    <string name="stress_title">20s Stability &amp; Spike Stress Test</string>
+    <string name="stress_subtitle">Sends 1 UDP packet/sec to catch sudden spikes &amp; loss</string>
+    <string name="stress_start">Run 20s Test</string>
+    <string name="stress_stop">Stop</string>
+    <string name="stress_sec_suffix">s</string>
+    <string name="stress_empty_hint">Tap Run 20s Test to monitor real-time frame-like latency spikes.</string>
+    <string name="stress_p95">P95</string>
+    <string name="stress_spikes">Spikes</string>
+
+    <!-- Route / ISP Comparison -->
+    <string name="compare_title">ISP &amp; Route Compare</string>
+    <string name="compare_subtitle">Tag scans by ISP, DNS, or VPN and compare latency</string>
+    <string name="compare_save_section">Tag Current Scan</string>
+    <string name="compare_preset_wifi">Wi-Fi / Fiber</string>
+    <string name="compare_preset_irancell">Irancell</string>
+    <string name="compare_preset_mci">Hamrah-e-Aval</string>
+    <string name="compare_preset_vpn">Gaming VPN</string>
+    <string name="compare_preset_dns">Custom DNS</string>
+    <string name="compare_preset_custom">Custom</string>
+    <string name="compare_tag_hint">Label (default: %1$s)</string>
+    <string name="compare_save_button">Save Route Snapshot</string>
+    <string name="compare_no_scan_to_save">Run a ping scan first before saving</string>
+    <string name="compare_snapshot_saved">Saved route profile: %1$s</string>
+    <string name="compare_saved_profiles">Saved Profiles (%1$s) — Pick A &amp; B</string>
+    <string name="compare_empty_state">No route profiles saved yet. Run a scan and tag your ISP, DNS, or VPN to start comparing.</string>
+    <string name="compare_need_two_profiles">Save one more scan with a different ISP, DNS, or VPN to compare A vs B.</string>
+    <string name="compare_winner_faster">%1$s is %2$s ms faster overall (Top 5 avg)</string>
+    <string name="compare_winner_tie">Both routes perform almost identically</string>
+
+    <!-- Smart 24h Hourly Advisor -->
+    <string name="advisor_badge">SMART PICK FOR THIS HOUR</string>
+    <string name="advisor_window_insight">Based on %1$s samples near %2$s • %3$s%% stability</string>
+    <string name="advisor_24h_insight">Based on %1$s 24h samples • %2$s%% stability</string>
 </resources>

@@ -1,0 +1,303 @@
+package com.example.features.detail
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.model.StressTestUiState
+import com.example.core.util.NumberFormatter
+import com.example.shared.GlassCard
+import com.example.ui.theme.LocalRadarColors
+
+/**
+ * Interactive 20-second CS2 match simulation card displaying real-time UDP latency samples,
+ * spike detection, P95 latency, jitter, and packet loss.
+ */
+@Composable
+fun LiveStressTestCard(
+  stressState: StressTestUiState,
+  usePersianDigits: Boolean,
+  onStart: () -> Unit,
+  onStop: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val samples = stressState.samples
+
+  GlassCard(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("live_stress_test_card"),
+    glowColor = if (stressState.isRunning) colors.accentCyan else null
+  ) {
+    Column(modifier = Modifier.padding(18.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(colors.accentPurple.copy(alpha = 0.22f))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+              Text(
+                text = stringResource(R.string.stress_badge),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accentPurple,
+                fontWeight = FontWeight.Bold
+              )
+            }
+            if (stressState.isRunning || stressState.isCompleted) {
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(
+                text = "${
+                  NumberFormatter.formatInt(stressState.elapsedSec, usePersianDigits)
+                }/${
+                  NumberFormatter.formatInt(stressState.totalSec, usePersianDigits)
+                }${stringResource(R.string.stress_sec_suffix)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.accentCyan,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            text = stringResource(R.string.stress_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary
+          )
+          Text(
+            text = stringResource(R.string.stress_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+          )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        Button(
+          onClick = { if (stressState.isRunning) onStop() else onStart() },
+          shape = RoundedCornerShape(14.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (stressState.isRunning) colors.accentRed else colors.accentCyan,
+            contentColor = if (!stressState.isRunning && colors.isDark) Color(0xFF00141A) else Color.White
+          ),
+          modifier = Modifier.testTag("stress_test_toggle_button")
+        ) {
+          Icon(
+            imageVector = if (stressState.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = stringResource(
+              if (stressState.isRunning) R.string.stress_stop else R.string.stress_start
+            ),
+            fontWeight = FontWeight.Bold
+          )
+        }
+      }
+
+      if (stressState.isRunning || samples.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(12.dp))
+        LinearProgressIndicator(
+          progress = { stressState.progressFraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .clip(CircleShape),
+          color = if (stressState.spikeCount > 0) colors.accentYellow else colors.accentCyan,
+          trackColor = colors.glassSurfaceElevated
+        )
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      if (samples.isEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(110.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = stringResource(R.string.stress_empty_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.textSecondary
+          )
+        }
+      } else {
+        val validPings = samples.mapNotNull { it.pingMs }
+        val yMin = ((validPings.minOrNull() ?: 0) - 10).coerceAtLeast(0)
+        val yMax = ((validPings.maxOrNull() ?: 100) + 20).coerceAtLeast(yMin + 25)
+
+        Canvas(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(130.dp)
+            .testTag("stress_live_canvas")
+        ) {
+          val w = size.width
+          val h = size.height
+          val span = (yMax - yMin).coerceAtLeast(1).toFloat()
+          val totalSlots = (stressState.totalSec - 1).coerceAtLeast(1).toFloat()
+
+          for (i in 0..2) {
+            val y = h * (i / 2f)
+            drawLine(
+              color = colors.textSecondary.copy(alpha = 0.18f),
+              start = Offset(0f, y),
+              end = Offset(w, y),
+              strokeWidth = 1.dp.toPx(),
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+            )
+          }
+
+          val linePath = Path()
+          var hasMoved = false
+
+          samples.forEach { sample ->
+            val x = ((sample.secondIndex - 1).toFloat() / totalSlots) * w
+            val ms = sample.pingMs
+            if (ms == null) {
+              // Lost packet red drop marker
+              drawLine(
+                color = colors.accentRed.copy(alpha = 0.85f),
+                start = Offset(x, 6.dp.toPx()),
+                end = Offset(x, h - 6.dp.toPx()),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Round
+              )
+              drawCircle(color = colors.accentRed, radius = 4.dp.toPx(), center = Offset(x, 10.dp.toPx()))
+              hasMoved = false
+            } else {
+              val normY = (ms - yMin) / span
+              val y = h - (normY * (h - 18.dp.toPx())) - 9.dp.toPx()
+              if (!hasMoved) {
+                linePath.moveTo(x, y)
+                hasMoved = true
+              } else {
+                linePath.lineTo(x, y)
+              }
+            }
+          }
+
+          drawPath(
+            path = linePath,
+            brush = Brush.horizontalGradient(listOf(colors.accentCyan, colors.accentPurple)),
+            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+          )
+
+          samples.forEach { sample ->
+            val ms = sample.pingMs ?: return@forEach
+            val x = ((sample.secondIndex - 1).toFloat() / totalSlots) * w
+            val normY = (ms - yMin) / span
+            val y = h - (normY * (h - 18.dp.toPx())) - 9.dp.toPx()
+            val dotColor = if (sample.isSpike) colors.accentYellow else colors.accentGreen
+            drawCircle(
+              color = dotColor,
+              radius = if (sample.isSpike) 5.dp.toPx() else 3.2.dp.toPx(),
+              center = Offset(x, y)
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          StressMetricItem(
+            label = stringResource(R.string.detail_chart_min),
+            value = stressState.minPingMs?.let { "${NumberFormatter.formatInt(it, usePersianDigits)} ms" } ?: "--",
+            color = colors.accentGreen
+          )
+          StressMetricItem(
+            label = stringResource(R.string.detail_chart_avg),
+            value = stressState.avgPingMs?.let { "${NumberFormatter.formatInt(it, usePersianDigits)} ms" } ?: "--",
+            color = colors.accentCyan
+          )
+          StressMetricItem(
+            label = stringResource(R.string.stress_p95),
+            value = stressState.p95PingMs?.let { "${NumberFormatter.formatInt(it, usePersianDigits)} ms" } ?: "--",
+            color = colors.accentPurple
+          )
+          StressMetricItem(
+            label = stringResource(R.string.stress_spikes),
+            value = NumberFormatter.formatInt(stressState.spikeCount, usePersianDigits),
+            color = if (stressState.spikeCount > 0) colors.accentYellow else colors.accentGreen
+          )
+          StressMetricItem(
+            label = stringResource(R.string.detail_packet_loss),
+            value = "${NumberFormatter.formatInt(stressState.packetLossPercent, usePersianDigits)}%",
+            color = if (stressState.packetLossPercent > 0) colors.accentRed else colors.accentGreen
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StressMetricItem(
+  label: String,
+  value: String,
+  color: Color
+) {
+  val colors = LocalRadarColors.current
+  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(
+      text = value,
+      style = MaterialTheme.typography.labelLarge,
+      color = color,
+      fontWeight = FontWeight.Bold
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = colors.textSecondary
+    )
+  }
+}

@@ -1,19 +1,27 @@
 package com.example
 
 import androidx.compose.ui.geometry.Offset
+import com.example.core.data.local.PingHistoryEntity
+import com.example.core.model.ComparisonWinner
 import com.example.core.model.Continent
 import com.example.core.model.OriginPreset
+import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RoutePopMetric
+import com.example.core.model.RouteSnapshot
+import com.example.core.model.RouteTagPreset
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SdrRelay
 import com.example.core.model.UserPreferences
 import com.example.core.network.PingEngine
 import com.example.core.network.RealUdpProber
+import com.example.core.network.RouteComparisonCalculator
 import com.example.core.network.ScanEvent
 import com.example.core.network.SdrConfigResponseDto
 import com.example.core.network.SdrNetworkModule
 import com.example.core.network.SdrPopMapper
+import com.example.core.network.SmartServerAdvisor
 import com.example.core.network.UdpProber
 import com.example.core.util.NumberFormatter
 import com.example.features.map.EqualEarthProjection
@@ -497,5 +505,98 @@ class PingEngineUnitTest {
     val selected = DisplayRefreshRateSelector.selectBestMode(active, supported)
     assertEquals(3, selected?.modeId)
     assertEquals(120f, selected?.refreshRate ?: 0f, 0.01f)
+  }
+
+  @Test
+  fun `runLiveStressTest detects latency spikes, packet loss, and P95 latency`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val responses = ArrayDeque(listOf(40, 42, 110, null, 41))
+    val fakeProber = object : UdpProber {
+      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
+        responses.removeFirstOrNull()
+    }
+    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
+    val states = engine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
+
+    val finalState = states.last()
+    assertTrue(finalState.isCompleted)
+    assertFalse(finalState.isRunning)
+    assertEquals(5, finalState.samples.size)
+    assertEquals(40, finalState.minPingMs)
+    assertEquals(110, finalState.maxPingMs)
+    assertEquals(110, finalState.p95PingMs)
+    assertEquals(20, finalState.packetLossPercent)
+    assertEquals(2, finalState.spikeCount)
+  }
+
+  @Test
+  fun `RouteComparisonCalculator identifies faster route and computes per-POP deltas`() {
+    val baseline = RouteSnapshot(
+      id = 1L,
+      tagName = "Irancell",
+      preset = RouteTagPreset.IRANCELL,
+      createdAtMillis = 1000L,
+      bestPopId = "dxb",
+      bestPopTitle = "Dubai (UAE)",
+      bestPopTitleFa = "دبی",
+      bestPopFlag = "🇦🇪",
+      bestPingMs = 80,
+      avgTop5PingMs = 95,
+      reachableCount = 2,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 80, 4, 0, 94),
+        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 110, 8, 0, 88)
+      )
+    )
+    val candidate = RouteSnapshot(
+      id = 2L,
+      tagName = "Wi-Fi Fiber",
+      preset = RouteTagPreset.WIFI,
+      createdAtMillis = 2000L,
+      bestPopId = "dxb",
+      bestPopTitle = "Dubai (UAE)",
+      bestPopTitleFa = "دبی",
+      bestPopFlag = "🇦🇪",
+      bestPingMs = 45,
+      avgTop5PingMs = 62,
+      reachableCount = 2,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 45, 2, 0, 98),
+        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 79, 3, 0, 96)
+      )
+    )
+
+    val summary = RouteComparisonCalculator.compare(baseline, candidate)
+    assertEquals(ComparisonWinner.CANDIDATE, summary.winner)
+    assertEquals(-35, summary.bestPingDeltaMs)
+    assertEquals(-33, summary.top5DeltaMs)
+    val dxbDelta = summary.popDeltas.first { it.popId == "dxb" }
+    assertEquals(-35, dxbDelta.pingDeltaMs)
+  }
+
+  @Test
+  fun `SmartServerAdvisor prefers stable POP in matching hour window over unstable POP`() {
+    val now = 1_700_000_000_000L
+    val fra = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult("fra", "1.1.1.1", 27015, 75, 2, 0, PingStatus.GOOD, 98, now)
+    )
+    val dxb = SdrPopWithPing(
+      pop = samplePop("dxb"),
+      pingResult = PingResult("dxb", "2.2.2.2", 27015, 55, 25, 33, PingStatus.GOOD, 35, now)
+    )
+
+    val history = listOf(
+      PingHistoryEntity(popId = "fra", timestampMillis = now - 60_000L, pingMs = 74, jitterMs = 2, packetLossPercent = 0),
+      PingHistoryEntity(popId = "fra", timestampMillis = now - 120_000L, pingMs = 76, jitterMs = 3, packetLossPercent = 0),
+      PingHistoryEntity(popId = "dxb", timestampMillis = now - 60_000L, pingMs = 55, jitterMs = 26, packetLossPercent = 33),
+      PingHistoryEntity(popId = "dxb", timestampMillis = now - 120_000L, pingMs = 60, jitterMs = 24, packetLossPercent = 33)
+    )
+
+    val rec = SmartServerAdvisor.recommend(listOf(dxb, fra), history, nowMillis = now)
+    assertNotNull(rec)
+    assertEquals("fra", rec!!.pop.pop.id)
+    assertTrue(rec.usedHourWindow)
+    assertEquals(2, rec.sampleCount)
   }
 }

@@ -123,6 +123,7 @@ class HomeScreenRobolectricTest {
             onSelectSortMode = {},
             onSearchQueryChange = {},
             onPopClick = {},
+            onOpenCompare = {},
             onOpenSettings = {}
           )
         }

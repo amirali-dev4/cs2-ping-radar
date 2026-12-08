@@ -3,17 +3,23 @@ package com.example.core.network
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
 import com.example.core.model.SdrPop
+import com.example.core.model.StressSample
+import com.example.core.model.StressTestUiState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 sealed interface ScanEvent {
@@ -150,11 +156,127 @@ class PingEngine(
     }
   }
 
+  /**
+   * Simulates a continuous 20-second CS2 match connection against [pop] by sending
+   * one UDP probe every [intervalMs] and streaming rolling latency, spikes, P95, and packet loss.
+   */
+  fun runLiveStressTest(
+    pop: SdrPop,
+    durationSeconds: Int = DEFAULT_STRESS_DURATION_SEC,
+    intervalMs: Long = DEFAULT_STRESS_INTERVAL_MS
+  ): Flow<StressTestUiState> = flow {
+    val totalSec = durationSeconds.coerceAtLeast(1)
+    val relays = pop.relays
+    if (relays.isEmpty()) {
+      emit(
+        StressTestUiState(
+          popId = pop.id,
+          isRunning = false,
+          elapsedSec = totalSec,
+          totalSec = totalSec,
+          packetLossPercent = 100,
+          stabilityScore = 0,
+          isCompleted = true
+        )
+      )
+      return@flow
+    }
+
+    var activeRelay = relays.first()
+    val samples = ArrayList<StressSample>(totalSec)
+    val validPings = ArrayList<Int>(totalSec)
+    var failures = 0
+    var spikes = 0
+
+    emit(
+      StressTestUiState(
+        popId = pop.id,
+        isRunning = true,
+        elapsedSec = 0,
+        totalSec = totalSec
+      )
+    )
+
+    for (sec in 1..totalSec) {
+      val iterStartNs = System.nanoTime()
+      var rtt = prober.probeUdpOnce(activeRelay.ip, activeRelay.port, timeoutMs = timeoutMs)
+      if (sec == 1 && rtt == null && relays.size > 1) {
+        for (candidate in relays.drop(1).take(MAX_RELAY_FALLBACKS)) {
+          val fallbackRtt = prober.probeUdpOnce(candidate.ip, candidate.port, timeoutMs = timeoutMs)
+          if (fallbackRtt != null) {
+            activeRelay = candidate
+            rtt = fallbackRtt
+            break
+          }
+        }
+      }
+
+      val baselineAvg = if (validPings.isNotEmpty()) validPings.average() else null
+      val isSpike = when {
+        rtt == null -> true
+        baselineAvg != null && (rtt - baselineAvg) >= 25.0 -> true
+        rtt >= 135 -> true
+        else -> false
+      }
+      if (isSpike) spikes++
+      if (rtt != null) {
+        validPings.add(rtt)
+      } else {
+        failures++
+      }
+
+      samples.add(StressSample(secondIndex = sec, pingMs = rtt, isSpike = isSpike))
+
+      val avg = if (validPings.isNotEmpty()) validPings.average().roundToInt().coerceAtLeast(1) else null
+      val min = validPings.minOrNull()
+      val max = validPings.maxOrNull()
+      val p95 = computeP95(validPings)
+      val jitter = calculateJitter(validPings)
+      val lossPct = ((failures.toDouble() / sec.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+      val stability = if (avg != null) calculateStabilityScore(avg, jitter, lossPct) else 0
+      val finished = sec == totalSec
+
+      emit(
+        StressTestUiState(
+          popId = pop.id,
+          isRunning = !finished,
+          elapsedSec = sec,
+          totalSec = totalSec,
+          samples = samples.toList(),
+          minPingMs = min,
+          avgPingMs = avg,
+          maxPingMs = max,
+          p95PingMs = p95,
+          jitterMs = jitter,
+          packetLossPercent = lossPct,
+          spikeCount = spikes,
+          stabilityScore = stability,
+          isCompleted = finished
+        )
+      )
+
+      if (!finished) {
+        val elapsedMs = (System.nanoTime() - iterStartNs) / 1_000_000L
+        val remainingDelay = (intervalMs - elapsedMs).coerceAtLeast(120L)
+        delay(remainingDelay)
+      }
+    }
+  }.flowOn(ioDispatcher)
+
   companion object {
     const val DEFAULT_SAMPLES = 3
     const val DEFAULT_TIMEOUT_MS = 2000
     const val DEFAULT_CONCURRENCY = 6
     const val MAX_RELAY_FALLBACKS = 2
+    const val DEFAULT_STRESS_DURATION_SEC = 20
+    const val DEFAULT_STRESS_INTERVAL_MS = 1000L
+
+    fun computeP95(values: List<Int>): Int? {
+      if (values.isEmpty()) return null
+      val sorted = values.sorted()
+      val idx = (ceil(sorted.size * 0.95).toInt() - 1).coerceIn(0, sorted.lastIndex)
+      return sorted[idx]
+    }
 
     fun computeResult(
       popId: String,

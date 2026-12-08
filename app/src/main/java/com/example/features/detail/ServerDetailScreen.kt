@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.SdrPopWithPing
+import com.example.core.model.StressTestUiState
 import com.example.core.util.NumberFormatter
 import com.example.shared.AnimatedPingDisplay
 import com.example.shared.CyberBackground
@@ -76,9 +78,12 @@ import kotlin.math.roundToInt
 fun ServerDetailScreen(
   popWithPing: SdrPopWithPing,
   historyFlow: Flow<List<PingHistoryPoint>>,
+  stressState: StressTestUiState,
   usePersianDigits: Boolean,
   onBack: () -> Unit,
   onRetest: () -> Unit,
+  onStartStressTest: () -> Unit,
+  onStopStressTest: () -> Unit,
   onShowCopiedToast: (String) -> Unit
 ) {
   val colors = LocalRadarColors.current
@@ -92,6 +97,14 @@ fun ServerDetailScreen(
   val testedIp = ping?.testedIp?.takeIf { it.isNotBlank() } ?: pop.primaryRelay?.ip ?: "--"
   val testedPort = ping?.testedPort?.takeIf { it > 0 } ?: pop.primaryRelay?.port ?: 27015
   val relayEndpoint = "$testedIp:$testedPort"
+
+  val activeStressForThisPop = if (stressState.popId == pop.id) stressState else StressTestUiState(popId = pop.id)
+
+  DisposableEffect(pop.id) {
+    onDispose {
+      onStopStressTest()
+    }
+  }
 
   CyberBackground {
     Column(
@@ -268,6 +281,14 @@ fun ServerDetailScreen(
             }
           }
         }
+
+        // Live 20s Match Stress Test
+        LiveStressTestCard(
+          stressState = activeStressForThisPop,
+          usePersianDigits = usePersianDigits,
+          onStart = onStartStressTest,
+          onStop = onStopStressTest
+        )
 
         // 24h Ping History Chart
         PingHistoryChartCard(

@@ -219,3 +219,110 @@ data class ScanProgress(
   val fraction: Float
     get() = if (totalCount <= 0) 0f else (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
 }
+
+data class StressSample(
+  val secondIndex: Int,
+  val pingMs: Int?,
+  val isSpike: Boolean
+)
+
+data class StressTestUiState(
+  val popId: String? = null,
+  val isRunning: Boolean = false,
+  val elapsedSec: Int = 0,
+  val totalSec: Int = 20,
+  val samples: List<StressSample> = emptyList(),
+  val minPingMs: Int? = null,
+  val avgPingMs: Int? = null,
+  val maxPingMs: Int? = null,
+  val p95PingMs: Int? = null,
+  val jitterMs: Int = 0,
+  val packetLossPercent: Int = 0,
+  val spikeCount: Int = 0,
+  val stabilityScore: Int = 0,
+  val isCompleted: Boolean = false
+) {
+  val progressFraction: Float
+    get() = if (totalSec <= 0) 0f else (elapsedSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
+}
+
+enum class RouteTagPreset(
+  val code: String,
+  @StringRes val labelRes: Int
+) {
+  WIFI("wifi", R.string.compare_preset_wifi),
+  IRANCELL("irancell", R.string.compare_preset_irancell),
+  HAMRAH_AVAL("mci", R.string.compare_preset_mci),
+  GAMING_VPN("vpn", R.string.compare_preset_vpn),
+  CUSTOM_DNS("dns", R.string.compare_preset_dns),
+  CUSTOM("custom", R.string.compare_preset_custom);
+
+  companion object {
+    fun fromCode(code: String?): RouteTagPreset =
+      entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: WIFI
+  }
+}
+
+data class RoutePopMetric(
+  val popId: String,
+  val titleEn: String,
+  val titleFa: String,
+  val flag: String,
+  val avgPingMs: Int?,
+  val jitterMs: Int,
+  val packetLossPercent: Int,
+  val stabilityScore: Int
+)
+
+data class RouteSnapshot(
+  val id: Long,
+  val tagName: String,
+  val preset: RouteTagPreset,
+  val createdAtMillis: Long,
+  val bestPopId: String,
+  val bestPopTitle: String,
+  val bestPopTitleFa: String,
+  val bestPopFlag: String,
+  val bestPingMs: Int?,
+  val avgTop5PingMs: Int?,
+  val reachableCount: Int,
+  val metrics: List<RoutePopMetric>
+)
+
+data class PopRouteDelta(
+  val popId: String,
+  val titleEn: String,
+  val titleFa: String,
+  val flag: String,
+  val baselinePingMs: Int?,
+  val candidatePingMs: Int?,
+  val pingDeltaMs: Int?,
+  val baselineStability: Int?,
+  val candidateStability: Int?
+)
+
+enum class ComparisonWinner {
+  BASELINE,
+  CANDIDATE,
+  TIE
+}
+
+data class RouteComparisonSummary(
+  val baseline: RouteSnapshot,
+  val candidate: RouteSnapshot,
+  val bestPingDeltaMs: Int?,
+  val top5DeltaMs: Int?,
+  val winner: ComparisonWinner,
+  val popDeltas: List<PopRouteDelta>
+)
+
+data class SmartRecommendation(
+  val pop: SdrPopWithPing,
+  val expectedPingMs: Int,
+  val hourlyStabilityScore: Int,
+  val sampleCount: Int,
+  val targetHour: Int,
+  val usedHourWindow: Boolean,
+  val deltaFrom24hMs: Int
+)
+

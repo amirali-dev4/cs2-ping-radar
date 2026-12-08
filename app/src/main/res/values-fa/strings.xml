@@ -158,4 +158,41 @@
     <string name="cd_map_pin">نشانگر نقشه برای %1$s</string>
     <string name="cd_copy_ip">کپی آدرس IP و پورت رله</string>
     <string name="cd_retest_pop">تست مجدد پینگ گره</string>
+    <string name="cd_compare_routes">مقایسه مسیرها و اپراتورها</string>
+
+    <!-- Live 20s Match Stress Test -->
+    <string name="stress_badge">شبیه‌سازی راند زنده</string>
+    <string name="stress_title">تست استرس ۲۰ ثانیه‌ای و شکار اسپایک</string>
+    <string name="stress_subtitle">ارسال ۱ بسته UDP در هر ثانیه برای تشخیص لگ و اتلاف لحظه‌ای</string>
+    <string name="stress_start">شروع تست ۲۰ث</string>
+    <string name="stress_stop">توقف</string>
+    <string name="stress_sec_suffix">ث</string>
+    <string name="stress_empty_hint">برای پایش زنده نوسان و اسپایک‌های پینگ، شروع تست ۲۰ث را بزنید.</string>
+    <string name="stress_p95">صدک ۹۵</string>
+    <string name="stress_spikes">اسپایک</string>
+
+    <!-- Route / ISP Comparison -->
+    <string name="compare_title">مقایسه اپراتور و مسیر</string>
+    <string name="compare_subtitle">ذخیره تست با برچسب اینترنت یا DNS و مقایسه روبه‌رو</string>
+    <string name="compare_save_section">برچسب‌گذاری اسکن فعلی</string>
+    <string name="compare_preset_wifi">وای‌فای / فیبر</string>
+    <string name="compare_preset_irancell">ایرانسل</string>
+    <string name="compare_preset_mci">همراه اول</string>
+    <string name="compare_preset_vpn">کاهش پینگ / VPN</string>
+    <string name="compare_preset_dns">DNS اختصاصی</string>
+    <string name="compare_preset_custom">سفارشی</string>
+    <string name="compare_tag_hint">نام پروفایل (پیش‌فرض: %1$s)</string>
+    <string name="compare_save_button">ذخیره پروفایل مسیر</string>
+    <string name="compare_no_scan_to_save">ابتدا یک اسکن پینگ اجرا کنید</string>
+    <string name="compare_snapshot_saved">پروفایل مسیر ذخیره شد: %1$s</string>
+    <string name="compare_saved_profiles">پروفایل‌های ذخیره شده (%1$s) — انتخاب A و B</string>
+    <string name="compare_empty_state">هنوز پروفایلی ذخیره نشده است. یک بار اسکن بگیرید و با نام اپراتور یا DNS ذخیره کنید.</string>
+    <string name="compare_need_two_profiles">یک اسکن دیگر با اپراتور یا DNS متفاوت ذخیره کنید تا مقایسه A و B نمایش داده شود.</string>
+    <string name="compare_winner_faster">مسیر %1$s به‌طور میانگین %2$s میلی‌ثانیه سریع‌تر است</string>
+    <string name="compare_winner_tie">عملکرد هر دو مسیر تقریباً برابر است</string>
+
+    <!-- Smart 24h Hourly Advisor -->
+    <string name="advisor_badge">پیشنهاد هوشمند برای این ساعت</string>
+    <string name="advisor_window_insight">بر اساس %1$s تست حوالی ساعت %2$s • پایداری %3$s%%</string>
+    <string name="advisor_24h_insight">بر اساس %1$s تست ۲۴ ساعته • پایداری %2$s%%</string>
 </resources>

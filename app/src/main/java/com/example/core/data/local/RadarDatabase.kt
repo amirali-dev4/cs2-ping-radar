@@ -15,6 +15,9 @@ import com.example.core.model.Continent
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RoutePopMetric
+import com.example.core.model.RouteSnapshot
+import com.example.core.model.RouteTagPreset
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrRelay
 import kotlinx.coroutines.flow.Flow
@@ -136,6 +139,74 @@ data class PingHistoryEntity(
   )
 }
 
+@Entity(tableName = "route_snapshots")
+data class RouteSnapshotEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val tagName: String,
+  val presetCode: String,
+  val createdAtMillis: Long,
+  val bestPopId: String,
+  val bestPopTitle: String,
+  val bestPopTitleFa: String,
+  val bestPopFlag: String,
+  val bestPingMs: Int?,
+  val avgTop5PingMs: Int?,
+  val reachableCount: Int,
+  val metricsEncoded: String
+) {
+  fun toDomain(): RouteSnapshot = RouteSnapshot(
+    id = id,
+    tagName = tagName,
+    preset = RouteTagPreset.fromCode(presetCode),
+    createdAtMillis = createdAtMillis,
+    bestPopId = bestPopId,
+    bestPopTitle = bestPopTitle,
+    bestPopTitleFa = bestPopTitleFa,
+    bestPopFlag = bestPopFlag,
+    bestPingMs = bestPingMs,
+    avgTop5PingMs = avgTop5PingMs,
+    reachableCount = reachableCount,
+    metrics = decodeMetrics(metricsEncoded)
+  )
+
+  companion object {
+    fun encodeMetrics(metrics: List<RoutePopMetric>): String {
+      return metrics.joinToString(separator = "\n") { m ->
+        val safeEn = m.titleEn.replace("|", " ").replace("\n", " ")
+        val safeFa = m.titleFa.replace("|", " ").replace("\n", " ")
+        listOf(
+          m.popId,
+          safeEn,
+          safeFa,
+          m.flag,
+          m.avgPingMs?.toString() ?: "",
+          m.jitterMs.toString(),
+          m.packetLossPercent.toString(),
+          m.stabilityScore.toString()
+        ).joinToString(separator = "|")
+      }
+    }
+
+    fun decodeMetrics(encoded: String): List<RoutePopMetric> {
+      if (encoded.isBlank()) return emptyList()
+      return encoded.lineSequence().mapNotNull { line ->
+        val parts = line.split("|")
+        if (parts.size < 8) return@mapNotNull null
+        RoutePopMetric(
+          popId = parts[0],
+          titleEn = parts[1],
+          titleFa = parts[2],
+          flag = parts[3],
+          avgPingMs = parts[4].toIntOrNull(),
+          jitterMs = parts[5].toIntOrNull() ?: 0,
+          packetLossPercent = parts[6].toIntOrNull() ?: 0,
+          stabilityScore = parts[7].toIntOrNull() ?: 0
+        )
+      }.toList()
+    }
+  }
+}
+
 @Dao
 interface RadarDao {
   @Query("SELECT * FROM sdr_pops ORDER BY name ASC")
@@ -170,6 +241,11 @@ interface RadarDao {
   )
   fun observeHistoryForPop(popId: String, minTimestamp: Long): Flow<List<PingHistoryEntity>>
 
+  @Query(
+    "SELECT * FROM ping_history WHERE timestampMillis >= :minTimestamp ORDER BY timestampMillis ASC"
+  )
+  fun observeAll24hHistory(minTimestamp: Long): Flow<List<PingHistoryEntity>>
+
   @Insert
   suspend fun insertHistoryPoint(point: PingHistoryEntity)
 
@@ -178,11 +254,25 @@ interface RadarDao {
 
   @Query("DELETE FROM ping_history")
   suspend fun clearAllHistory()
+
+  @Query("SELECT * FROM route_snapshots ORDER BY createdAtMillis DESC")
+  fun observeRouteSnapshots(): Flow<List<RouteSnapshotEntity>>
+
+  @Insert
+  suspend fun insertRouteSnapshot(snapshot: RouteSnapshotEntity): Long
+
+  @Query("DELETE FROM route_snapshots WHERE id = :id")
+  suspend fun deleteRouteSnapshotById(id: Long)
 }
 
 @Database(
-  entities = [SdrPopEntity::class, CachedPingEntity::class, PingHistoryEntity::class],
-  version = 3,
+  entities = [
+    SdrPopEntity::class,
+    CachedPingEntity::class,
+    PingHistoryEntity::class,
+    RouteSnapshotEntity::class
+  ],
+  version = 4,
   exportSchema = false
 )
 abstract class RadarDatabase : RoomDatabase() {
