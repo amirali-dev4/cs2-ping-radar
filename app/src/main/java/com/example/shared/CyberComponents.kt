@@ -1,13 +1,23 @@
 package com.example.shared
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,6 +92,8 @@ private data class StarParticle(
 fun CyberBackground(
   modifier: Modifier = Modifier,
   showParticles: Boolean = true,
+  showRadarSweep: Boolean = false,
+  radarSweepActive: Boolean = false,
   content: @Composable BoxScope.() -> Unit
 ) {
   val colors = LocalRadarColors.current
@@ -108,10 +120,101 @@ fun CyberBackground(
       .background(Brush.verticalGradient(colors.bgGradient))
   ) {
     LivingMeshGradientLayer(isDark = colors.isDark)
+    if (showRadarSweep) {
+      TacticalRadarSweepOverlay(isScanning = radarSweepActive)
+    }
     if (showParticles) {
       StarfieldParticlesOverlay(particles = particles)
     }
     content()
+  }
+}
+
+@Composable
+private fun TacticalRadarSweepOverlay(isScanning: Boolean) {
+  val colors = LocalRadarColors.current
+  val sweepTransition = rememberInfiniteTransition(label = "bgRadarSweep")
+  val sweepAngle = sweepTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 360f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(
+        durationMillis = if (isScanning) 2600 else 5800,
+        easing = LinearEasing
+      ),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "bgRadarAngle"
+  )
+
+  Canvas(modifier = Modifier.fillMaxSize()) {
+    val center = Offset(size.width * 0.5f, size.height * 0.36f)
+    val maxRadius = size.maxDimension * 0.58f
+    val ringAlpha = if (isScanning) {
+      if (colors.isDark) 0.14f else 0.10f
+    } else {
+      if (colors.isDark) 0.08f else 0.06f
+    }
+
+    // Concentric tactical range rings
+    listOf(0.28f, 0.52f, 0.76f, 1.0f).forEachIndexed { idx, frac ->
+      drawCircle(
+        color = if (idx % 2 == 0) {
+          colors.accentCyan.copy(alpha = ringAlpha)
+        } else {
+          colors.accentPurple.copy(alpha = ringAlpha * 0.85f)
+        },
+        radius = maxRadius * frac,
+        center = center,
+        style = Stroke(width = 1.dp.toPx())
+      )
+    }
+
+    // Subtle rotating radar sweep cone + leading beam line
+    rotate(degrees = sweepAngle.value, pivot = center) {
+      val wedgePath = Path().apply {
+        moveTo(center.x, center.y)
+        lineTo(center.x + maxRadius, center.y)
+        arcTo(
+          rect = androidx.compose.ui.geometry.Rect(
+            center.x - maxRadius,
+            center.y - maxRadius,
+            center.x + maxRadius,
+            center.y + maxRadius
+          ),
+          startAngleDegrees = 0f,
+          sweepAngleDegrees = -42f,
+          forceMoveTo = false
+        )
+        close()
+      }
+      drawPath(
+        path = wedgePath,
+        brush = Brush.radialGradient(
+          colors = listOf(
+            colors.accentCyan.copy(alpha = if (isScanning) 0.16f else 0.08f),
+            colors.accentPurple.copy(alpha = if (isScanning) 0.06f else 0.025f),
+            Color.Transparent
+          ),
+          center = center,
+          radius = maxRadius
+        )
+      )
+      drawLine(
+        brush = Brush.linearGradient(
+          colors = listOf(
+            colors.accentCyan.copy(alpha = if (isScanning) 0.42f else 0.22f),
+            Color.Transparent
+          ),
+          start = center,
+          end = Offset(center.x + maxRadius, center.y)
+        ),
+        start = center,
+        end = Offset(center.x + maxRadius, center.y),
+        strokeWidth = 1.8.dp.toPx(),
+        cap = StrokeCap.Round
+      )
+    }
   }
 }
 
@@ -361,7 +464,8 @@ fun GlassCard(
 }
 
 /**
- * Animated counter displaying ping ms in display typography with subtle neon glow.
+ * Odometer-style animated counter displaying ping ms over 1 second, with a status-color flash
+ * and spring scale pop whenever the latency updates.
  */
 @Composable
 fun AnimatedPingDisplay(
@@ -376,10 +480,55 @@ fun AnimatedPingDisplay(
   val targetValue = pingMs ?: 0
   val animatedPing by animateIntAsState(
     targetValue = targetValue,
-    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-    label = "pingCounter"
+    animationSpec = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+    label = "pingOdometerCounter"
   )
-  val statusColor = pingStatusColor(status, colors.isDark)
+  val baseStatusColor = pingStatusColor(status, colors.isDark)
+  val animatedBaseColor by animateColorAsState(
+    targetValue = baseStatusColor,
+    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+    label = "pingStatusColor"
+  )
+
+  var lastCommittedPing by remember { mutableStateOf(pingMs) }
+  val popScale = remember { Animatable(1f) }
+  val flashAlpha = remember { Animatable(0f) }
+
+  LaunchedEffect(pingMs) {
+    if (pingMs != null && pingMs != lastCommittedPing) {
+      lastCommittedPing = pingMs
+      flashAlpha.snapTo(1f)
+      popScale.snapTo(1f)
+      popScale.animateTo(
+        targetValue = 1.22f,
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+      )
+      popScale.animateTo(
+        targetValue = 1f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioMediumBouncy,
+          stiffness = Spring.StiffnessMediumLow
+        )
+      )
+    } else if (pingMs == null) {
+      lastCommittedPing = null
+    }
+  }
+
+  LaunchedEffect(pingMs) {
+    if (pingMs != null && flashAlpha.value > 0f) {
+      flashAlpha.animateTo(
+        targetValue = 0f,
+        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+      )
+    }
+  }
+
+  val flashHighlight = lerp(
+    animatedBaseColor,
+    if (colors.isDark) Color.White else baseStatusColor,
+    flashAlpha.value * 0.55f
+  )
   val displayFont = numericDisplayFont(usePersianDigits)
 
   val text = when {
@@ -390,12 +539,31 @@ fun AnimatedPingDisplay(
   }
 
   Row(
-    modifier = modifier,
+    modifier = modifier
+      .animateContentSize(
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioLowBouncy,
+          stiffness = Spring.StiffnessMedium
+        )
+      )
+      .drawBehind {
+        if (flashAlpha.value > 0.02f) {
+          drawCircle(
+            color = baseStatusColor.copy(alpha = flashAlpha.value * 0.34f),
+            radius = size.maxDimension * 0.72f
+          )
+        }
+      }
+      .graphicsLayer {
+        val s = popScale.value
+        scaleX = s
+        scaleY = s
+      },
     verticalAlignment = Alignment.Bottom
   ) {
     Text(
       text = text,
-      color = statusColor,
+      color = flashHighlight,
       fontFamily = displayFont,
       fontWeight = FontWeight.Bold,
       fontSize = fontSize
@@ -404,7 +572,7 @@ fun AnimatedPingDisplay(
       Spacer(modifier = Modifier.width(3.dp))
       Text(
         text = stringResource(R.string.unit_ms),
-        color = statusColor.copy(alpha = 0.85f),
+        color = flashHighlight.copy(alpha = 0.85f),
         style = MaterialTheme.typography.labelSmall,
         modifier = Modifier.padding(bottom = 3.dp)
       )
@@ -448,23 +616,40 @@ fun PingStatusChip(
 }
 
 /**
+ * Reusable diagonal shimmer sweep brush for ghost skeleton placeholders.
+ */
+@Composable
+fun rememberSkeletonShimmerBrush(accent: Color? = null): Brush {
+  val colors = LocalRadarColors.current
+  val baseColor = accent ?: if (colors.isDark) colors.textSecondary else colors.accentCyan
+  val transition = rememberInfiniteTransition(label = "skeletonShimmer")
+  val shift by transition.animateFloat(
+    initialValue = -0.6f,
+    targetValue = 1.6f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1350, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "skeletonShimmerShift"
+  )
+  val dim = baseColor.copy(alpha = if (colors.isDark) 0.14f else 0.12f)
+  val bright = colors.accentCyan.copy(alpha = if (colors.isDark) 0.36f else 0.28f)
+  return Brush.linearGradient(
+    colors = listOf(dim, bright, dim),
+    start = Offset(shift * 420f - 180f, 0f),
+    end = Offset(shift * 420f + 180f, 180f)
+  )
+}
+
+/**
  * Glass shimmer skeleton row shown while initial server list or probe is loading.
  */
 @Composable
 fun GlassSkeletonRow(modifier: Modifier = Modifier) {
   val colors = LocalRadarColors.current
-  val transition = rememberInfiniteTransition(label = "skeleton")
-  val pulse by transition.animateFloat(
-    initialValue = 0.25f,
-    targetValue = 0.65f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Reverse
-    ),
-    label = "skeletonPulse"
-  )
+  val shimmer = rememberSkeletonShimmerBrush()
 
-  GlassCard(modifier = modifier.fillMaxWidth()) {
+  GlassCard(modifier = modifier.fillMaxWidth(), cornerRadius = 20.dp) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -475,7 +660,7 @@ fun GlassSkeletonRow(modifier: Modifier = Modifier) {
         modifier = Modifier
           .size(38.dp)
           .clip(CircleShape)
-          .background(colors.accentCyan.copy(alpha = pulse * 0.3f))
+          .background(shimmer)
       )
       Spacer(modifier = Modifier.width(12.dp))
       Column(modifier = Modifier.weight(1f)) {
@@ -484,7 +669,7 @@ fun GlassSkeletonRow(modifier: Modifier = Modifier) {
             .fillMaxWidth(0.55f)
             .height(14.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(colors.textSecondary.copy(alpha = pulse * 0.35f))
+            .background(shimmer)
         )
         Spacer(modifier = Modifier.height(8.dp))
         Box(
@@ -492,7 +677,7 @@ fun GlassSkeletonRow(modifier: Modifier = Modifier) {
             .fillMaxWidth(0.8f)
             .height(8.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(colors.accentPurple.copy(alpha = pulse * 0.28f))
+            .background(rememberSkeletonShimmerBrush(colors.accentPurple))
         )
       }
       Spacer(modifier = Modifier.width(12.dp))
@@ -501,7 +686,75 @@ fun GlassSkeletonRow(modifier: Modifier = Modifier) {
           .width(56.dp)
           .height(26.dp)
           .clip(RoundedCornerShape(12.dp))
-          .background(colors.accentCyan.copy(alpha = pulse * 0.25f))
+          .background(shimmer)
+      )
+    }
+  }
+}
+
+/**
+ * Square Bento shimmer skeleton tile for 1-column Bento grid placeholders.
+ */
+@Composable
+fun BentoSkeletonTile(modifier: Modifier = Modifier) {
+  val colors = LocalRadarColors.current
+  val shimmer = rememberSkeletonShimmerBrush()
+  val purpleShimmer = rememberSkeletonShimmerBrush(colors.accentPurple)
+
+  GlassCard(
+    modifier = modifier
+      .fillMaxWidth()
+      .height(152.dp),
+    cornerRadius = 20.dp
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(14.dp),
+      verticalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Box(
+          modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(shimmer)
+        )
+        Box(
+          modifier = Modifier
+            .width(52.dp)
+            .height(20.dp)
+            .clip(RoundedCornerShape(50))
+            .background(purpleShimmer)
+        )
+      }
+      Column {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(0.72f)
+            .height(13.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(shimmer)
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(0.4f)
+            .height(10.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(purpleShimmer)
+        )
+      }
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(6.dp)
+          .clip(CircleShape)
+          .background(shimmer)
       )
     }
   }

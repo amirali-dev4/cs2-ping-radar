@@ -1,19 +1,32 @@
 package com.example.features.home
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +54,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Info
@@ -49,8 +63,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,6 +71,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,11 +82,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,11 +104,11 @@ import com.example.core.model.Continent
 import com.example.core.model.SortMode
 import com.example.core.util.NumberFormatter
 import com.example.features.radar.RadarUiState
+import com.example.shared.BentoSkeletonTile
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.GlassSkeletonRow
 import com.example.shared.LocalActiveLocale
-import com.example.shared.RadarHaptics
 import com.example.shared.RadarLogoEmblem
 import com.example.shared.rememberRadarHaptics
 import com.example.ui.theme.LocalRadarColors
@@ -115,7 +137,11 @@ fun HomeScreen(
   val radarHaptics = rememberRadarHaptics()
   var showSearchBar by remember { mutableStateOf(false) }
 
-  CyberBackground(modifier = modifier) {
+  CyberBackground(
+    modifier = modifier,
+    showRadarSweep = true,
+    radarSweepActive = uiState.scanProgress.isScanning
+  ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
       val isWide = maxWidth >= 720.dp
 
@@ -399,8 +425,11 @@ fun HomeScreen(
             }
 
             if (uiState.isInitialLoading || uiState.isRefreshingSdrList) {
-              items(5, span = { GridItemSpan(2) }) {
-                GlassSkeletonRow()
+              items(
+                count = 6,
+                span = { idx -> GridItemSpan(if (idx % 3 == 0) 2 else 1) }
+              ) { idx ->
+                if (idx % 3 == 0) GlassSkeletonRow() else BentoSkeletonTile()
               }
             } else if (uiState.allPops.isEmpty()) {
               item(key = "empty_sdr", span = { GridItemSpan(2) }) {
@@ -426,7 +455,17 @@ fun HomeScreen(
                 }
               ) { index, item ->
                 val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
-                StaggeredPopItem(index = index) {
+                StaggeredPopItem(
+                  index = index,
+                  modifier = Modifier.animateItem(
+                    fadeInSpec = tween(durationMillis = 260),
+                    placementSpec = spring(
+                      dampingRatio = Spring.DampingRatioLowBouncy,
+                      stiffness = Spring.StiffnessMediumLow
+                    ),
+                    fadeOutSpec = tween(durationMillis = 180)
+                  )
+                ) {
                   if (isWideBento) {
                     SdrPopPingRow(
                       item = item,
@@ -453,50 +492,213 @@ fun HomeScreen(
         }
       }
 
-      val pulseTransition = rememberInfiniteTransition(label = "fabPulse")
-      val fabScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (uiState.scanProgress.isScanning) 1.0f else 1.045f,
-        animationSpec = infiniteRepeatable(
-          animation = tween(950, easing = FastOutSlowInEasing),
-          repeatMode = RepeatMode.Reverse
-        ),
-        label = "fabScale"
-      )
-
-      FloatingActionButton(
+      StartPingActionButton(
+        isScanning = uiState.scanProgress.isScanning,
         onClick = {
           radarHaptics.heavyThud()
           onStartScan()
         },
-        containerColor = if (uiState.scanProgress.isScanning) colors.accentPurple else colors.accentCyan,
-        contentColor = if (colors.isDark && !uiState.scanProgress.isScanning) Color(0xFF00141A) else Color.White,
-        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
-        shape = RoundedCornerShape(50),
         modifier = Modifier
           .align(Alignment.BottomEnd)
           .padding(end = 16.dp, bottom = 16.dp)
-          .scale(fabScale)
-          .testTag("start_ping_test_fab")
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Icon(
-            imageVector = if (uiState.scanProgress.isScanning) Icons.Rounded.Radar else Icons.Rounded.Bolt,
+      )
+    }
+  }
+}
+
+private enum class ScanButtonPhase {
+  IDLE,
+  SCANNING,
+  FINISHED
+}
+
+@Composable
+private fun StartPingActionButton(
+  isScanning: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  var phase by remember {
+    mutableStateOf(if (isScanning) ScanButtonPhase.SCANNING else ScanButtonPhase.IDLE)
+  }
+  var wasScanning by remember { mutableStateOf(isScanning) }
+  val snapScale = remember { Animatable(1f) }
+
+  LaunchedEffect(isScanning) {
+    if (isScanning) {
+      wasScanning = true
+      phase = ScanButtonPhase.SCANNING
+      snapScale.animateTo(0.96f, tween(140))
+      snapScale.animateTo(1.0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+    } else if (wasScanning) {
+      wasScanning = false
+      phase = ScanButtonPhase.FINISHED
+      snapScale.snapTo(1.16f)
+      snapScale.animateTo(
+        targetValue = 1f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioLowBouncy,
+          stiffness = Spring.StiffnessMediumLow
+        )
+      )
+      delay(650)
+      phase = ScanButtonPhase.IDLE
+    } else {
+      phase = ScanButtonPhase.IDLE
+    }
+  }
+
+  val infiniteTransition = rememberInfiniteTransition(label = "fabLivingState")
+  val idleBreathScale by infiniteTransition.animateFloat(
+    initialValue = 1f,
+    targetValue = 1.055f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
+      repeatMode = RepeatMode.Reverse
+    ),
+    label = "idleBreath"
+  )
+  val spinnerRotation by infiniteTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 360f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 850, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "spinnerRotation"
+  )
+  val gradientShift by infiniteTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1600, easing = LinearEasing),
+      repeatMode = RepeatMode.Reverse
+    ),
+    label = "scanGradientShift"
+  )
+
+  val combinedScale = snapScale.value * if (phase == ScanButtonPhase.IDLE) idleBreathScale else 1f
+  val containerBrush = when (phase) {
+    ScanButtonPhase.IDLE -> Brush.horizontalGradient(
+      listOf(colors.accentCyan, colors.accentCyan.copy(alpha = 0.88f))
+    )
+    ScanButtonPhase.SCANNING -> {
+      val c1 = androidx.compose.ui.graphics.lerp(colors.accentCyan, colors.accentPurple, gradientShift)
+      val c2 = androidx.compose.ui.graphics.lerp(colors.accentPurple, colors.accentGreen, gradientShift)
+      Brush.horizontalGradient(listOf(c1, c2))
+    }
+    ScanButtonPhase.FINISHED -> Brush.horizontalGradient(
+      listOf(colors.accentGreen, colors.accentCyan)
+    )
+  }
+  val contentTint = if (colors.isDark && phase != ScanButtonPhase.SCANNING) Color(0xFF00141A) else Color.White
+  val auraColor = when (phase) {
+    ScanButtonPhase.IDLE -> colors.accentCyan
+    ScanButtonPhase.SCANNING -> colors.accentPurple
+    ScanButtonPhase.FINISHED -> colors.accentGreen
+  }
+
+  Box(
+    modifier = modifier
+      .graphicsLayer {
+        scaleX = combinedScale
+        scaleY = combinedScale
+      }
+      .drawBehind {
+        drawRoundRect(
+          color = auraColor.copy(alpha = if (phase == ScanButtonPhase.SCANNING) 0.42f else 0.28f),
+          topLeft = Offset(-3.dp.toPx(), 2.dp.toPx()),
+          size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
+          cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+        )
+      }
+      .clip(RoundedCornerShape(50))
+      .background(containerBrush)
+      .border(
+        width = 1.dp,
+        color = Color.White.copy(alpha = 0.26f),
+        shape = RoundedCornerShape(50)
+      )
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = ripple(color = Color.White),
+        role = Role.Button,
+        onClick = onClick
+      )
+      .animateContentSize(
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioLowBouncy,
+          stiffness = Spring.StiffnessMedium
+        )
+      )
+      .testTag("start_ping_test_fab")
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      AnimatedContent(
+        targetState = phase,
+        transitionSpec = {
+          (fadeIn(tween(220)) + scaleIn(initialScale = 0.72f)) togetherWith
+            (fadeOut(tween(160)) + scaleOut(targetScale = 0.72f))
+        },
+        label = "fabIconTransform"
+      ) { targetPhase ->
+        when (targetPhase) {
+          ScanButtonPhase.IDLE -> Icon(
+            imageVector = Icons.Rounded.Bolt,
             contentDescription = null,
+            tint = contentTint,
             modifier = Modifier.size(20.dp)
           )
-          Spacer(modifier = Modifier.width(8.dp))
-          Text(
-            text = stringResource(
-              if (uiState.scanProgress.isScanning) R.string.status_probing else R.string.home_start_ping_test
-            ),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold
+          ScanButtonPhase.SCANNING -> Canvas(modifier = Modifier.size(20.dp)) {
+            rotate(degrees = spinnerRotation) {
+              drawArc(
+                color = contentTint.copy(alpha = 0.25f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+              )
+              drawArc(
+                color = contentTint,
+                startAngle = 0f,
+                sweepAngle = 210f,
+                useCenter = false,
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+              )
+            }
+          }
+          ScanButtonPhase.FINISHED -> Icon(
+            imageVector = Icons.Rounded.Check,
+            contentDescription = null,
+            tint = contentTint,
+            modifier = Modifier.size(20.dp)
           )
         }
+      }
+      Spacer(modifier = Modifier.width(8.dp))
+      AnimatedContent(
+        targetState = phase,
+        transitionSpec = {
+          fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+        },
+        label = "fabLabelTransform"
+      ) { targetPhase ->
+        Text(
+          text = stringResource(
+            when (targetPhase) {
+              ScanButtonPhase.IDLE -> R.string.home_start_ping_test
+              ScanButtonPhase.SCANNING -> R.string.status_probing
+              ScanButtonPhase.FINISHED -> R.string.status_optimal
+            }
+          ),
+          color = contentTint,
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold
+        )
       }
     }
   }
@@ -540,7 +742,12 @@ private fun PopBentoGridContent(
     verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
     if (uiState.isInitialLoading || uiState.isRefreshingSdrList) {
-      items(5, span = { GridItemSpan(2) }) { GlassSkeletonRow() }
+      items(
+        count = 6,
+        span = { idx -> GridItemSpan(if (idx % 3 == 0) 2 else 1) }
+      ) { idx ->
+        if (idx % 3 == 0) GlassSkeletonRow() else BentoSkeletonTile()
+      }
     } else if (uiState.allPops.isEmpty()) {
       item(span = { GridItemSpan(2) }) { EmptySdrCacheState(onFetchNow = onRefreshSdrList) }
     } else if (uiState.filteredPops.isEmpty()) {
@@ -556,7 +763,17 @@ private fun PopBentoGridContent(
         }
       ) { index, item ->
         val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
-        StaggeredPopItem(index = index) {
+        StaggeredPopItem(
+          index = index,
+          modifier = Modifier.animateItem(
+            fadeInSpec = tween(durationMillis = 260),
+            placementSpec = spring(
+              dampingRatio = Spring.DampingRatioLowBouncy,
+              stiffness = Spring.StiffnessMediumLow
+            ),
+            fadeOutSpec = tween(durationMillis = 180)
+          )
+        ) {
           if (isWideBento) {
             SdrPopPingRow(
               item = item,
@@ -810,24 +1027,25 @@ private fun SortAndRegionSection(
 @Composable
 private fun StaggeredPopItem(
   index: Int,
+  modifier: Modifier = Modifier,
   content: @Composable () -> Unit
 ) {
   var visible by remember { mutableStateOf(index > 10) }
   LaunchedEffect(Unit) {
     if (!visible) {
-      delay((index.coerceAtMost(10) * 45L))
+      delay((index.coerceAtMost(10) * 50L))
       visible = true
     }
   }
   val progress by animateFloatAsState(
     targetValue = if (visible) 1f else 0f,
-    animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
-    label = "staggerAlpha"
+    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+    label = "staggerEntrance"
   )
   Box(
-    modifier = Modifier.graphicsLayer {
+    modifier = modifier.graphicsLayer {
       alpha = progress
-      translationY = (1f - progress) * 16.dp.toPx()
+      translationY = (1f - progress) * 28.dp.toPx()
     }
   ) {
     content()

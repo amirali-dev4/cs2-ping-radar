@@ -21,9 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -58,6 +58,7 @@ import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
 import com.example.shared.PredictiveBackScaleContainer
+import com.example.shared.rememberSkeletonShimmerBrush
 import com.example.ui.theme.LocalRadarColors
 import java.util.Locale
 
@@ -426,16 +427,21 @@ fun SettingsScreen(
             )
           ) {
             if (uiState.isRefreshingSdrList) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = if (colors.isDark) Color(0xFF00141A) else Color.White
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(
-                text = stringResource(R.string.settings_refreshing_sdr),
-                fontWeight = FontWeight.Bold
-              )
+              val shimmerBrush = rememberSkeletonShimmerBrush(colors.accentCyan)
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                  modifier = Modifier
+                    .width(28.dp)
+                    .height(10.dp)
+                    .clip(CircleShape)
+                    .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = stringResource(R.string.settings_refreshing_sdr),
+                  fontWeight = FontWeight.Bold
+                )
+              }
             } else {
               Icon(
                 Icons.Rounded.CloudSync,
