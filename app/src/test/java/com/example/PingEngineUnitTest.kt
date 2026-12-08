@@ -17,6 +17,7 @@ import com.example.core.network.SdrPopMapper
 import com.example.core.network.UdpProber
 import com.example.core.util.NumberFormatter
 import com.example.features.map.EqualEarthProjection
+import com.example.features.map.MapPerfTracker
 import com.example.features.map.MapPopNode
 import com.example.features.map.MapViewModel
 import com.example.features.map.PopCoordinateQuality
@@ -444,5 +445,38 @@ class PingEngineUnitTest {
     assertEquals(OriginPreset.IRAN_CENTER, prefs.originPreset)
     assertEquals(32.000, prefs.originLat, 0.0001)
     assertEquals(53.000, prefs.originLon, 0.0001)
+  }
+
+  @Test
+  fun `MapPerfTracker measures ms precision and zeros projection and glow cost on cache hits`() {
+    assertEquals(2.5, MapPerfTracker.nsToMs(2_500_000L), 0.0001)
+
+    MapPerfTracker.recordStaticCacheRebuild(
+      projectionPathMs = 4.2,
+      staticContinentDrawMs = 3.1,
+      glowShadowDrawMs = 5.4
+    )
+
+    val cachedSnapshot = MapPerfTracker.recordOverlayFrame(
+      particlesAndOverlayMs = 0.8,
+      staticBlitMs = 0.12,
+      usedStaticCache = true
+    )
+    assertTrue(cachedSnapshot.staticCacheHit)
+    assertEquals(0.0, cachedSnapshot.projectionPathMs, 0.0001)
+    assertEquals(0.0, cachedSnapshot.glowShadowDrawMs, 0.0001)
+    assertEquals(0.12, cachedSnapshot.staticContinentDrawMs, 0.0001)
+    assertEquals(0.8, cachedSnapshot.particlesAndOverlayMs, 0.0001)
+    assertEquals(0.92, cachedSnapshot.totalFrameMs, 0.0001)
+
+    val uncachedSnapshot = MapPerfTracker.recordOverlayFrame(
+      particlesAndOverlayMs = 1.1,
+      staticBlitMs = 0.2,
+      usedStaticCache = false
+    )
+    assertFalse(uncachedSnapshot.staticCacheHit)
+    assertEquals(4.2, uncachedSnapshot.projectionPathMs, 0.0001)
+    assertEquals(5.4, uncachedSnapshot.glowShadowDrawMs, 0.0001)
+    assertEquals(3.1, uncachedSnapshot.staticContinentDrawMs, 0.0001)
   }
 }

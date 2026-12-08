@@ -2,12 +2,14 @@ package com.example.features.map
 
 import android.app.Application
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.core.model.SdrPopWithPing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,8 +52,21 @@ data class MapCluster(
   val primary: MapPopNode get() = members.first()
 }
 
+data class StaticWorldPaths(
+  val width: Float,
+  val height: Float,
+  val globePath: Path,
+  val meridiansPath: Path,
+  val primeMeridianPath: Path,
+  val parallelsPath: Path,
+  val equatorPath: Path,
+  val mergedCountriesPath: Path,
+  val buildTimeMs: Double
+)
+
 data class MapViewportState(
   val geoFeatures: List<GeoProjectedFeature> = emptyList(),
+  val staticPaths: StaticWorldPaths? = null,
   val isGeoLoaded: Boolean = false,
   val zoom: Float = 1.0f,
   val pan: Offset = Offset.Zero,
@@ -63,7 +78,7 @@ data class MapViewportState(
 
 /**
  * Dedicated ViewModel for the Equal Earth SDR World Map.
- * Loads and pre-projects Natural Earth 1:110m GeoJSON features off the main thread,
+ * Loads Natural Earth 1:110m GeoJSON and pre-calculates base X/Y Path geometry on background threads,
  * manages constrained zoom (100%..320%) & pan state, and provides POP clustering.
  */
 class MapViewModel(application: Application) : AndroidViewModel(application) {
@@ -73,17 +88,138 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
   private val _state = MutableStateFlow(MapViewportState())
   val state: StateFlow<MapViewportState> = _state.asStateFlow()
 
+  private var pathBuildJob: Job? = null
+
   init {
     viewModelScope.launch {
       val features = geoRepository.loadProjectedFeatures()
       _state.update { it.copy(geoFeatures = features, isGeoLoaded = true) }
+      val size = _state.value.canvasSize
+      if (size.width > 0 && size.height > 0) {
+        scheduleBackgroundPathBuild(features, size)
+      }
     }
   }
 
   fun onCanvasSizeChanged(size: IntSize) {
-    _state.update { current ->
-      if (current.canvasSize == size) current else current.copy(canvasSize = size)
+    if (_state.value.canvasSize == size) return
+    _state.update { it.copy(canvasSize = size) }
+    val features = _state.value.geoFeatures
+    if (features.isNotEmpty() && size.width > 0 && size.height > 0) {
+      scheduleBackgroundPathBuild(features, size)
     }
+  }
+
+  private fun scheduleBackgroundPathBuild(
+    features: List<GeoProjectedFeature>,
+    size: IntSize
+  ) {
+    pathBuildJob?.cancel()
+    pathBuildJob = viewModelScope.launch {
+      val built = buildStaticWorldPathsOffMain(
+        features = features,
+        width = size.width.toFloat(),
+        height = size.height.toFloat()
+      )
+      _state.update { it.copy(staticPaths = built) }
+    }
+  }
+
+  private suspend fun buildStaticWorldPathsOffMain(
+    features: List<GeoProjectedFeature>,
+    width: Float,
+    height: Float
+  ): StaticWorldPaths = withContext(Dispatchers.Default) {
+    val startNs = System.nanoTime()
+
+    val globePath = Path()
+    var first = true
+    for (lat in -90..90 step 5) {
+      val (nx, ny) = EqualEarthProjection.projectNormalized(lat.toDouble(), -180.0)
+      val pt = EqualEarthProjection.normalizedToCanvas(nx, ny, width, height, 1f, Offset.Zero)
+      if (first) {
+        globePath.moveTo(pt.x, pt.y)
+        first = false
+      } else {
+        globePath.lineTo(pt.x, pt.y)
+      }
+    }
+    for (lat in 90 downTo -90 step 5) {
+      val (nx, ny) = EqualEarthProjection.projectNormalized(lat.toDouble(), 180.0)
+      val pt = EqualEarthProjection.normalizedToCanvas(nx, ny, width, height, 1f, Offset.Zero)
+      globePath.lineTo(pt.x, pt.y)
+    }
+    globePath.close()
+
+    val meridiansPath = Path()
+    val primeMeridianPath = Path()
+    for (lon in -150..150 step 30) {
+      val targetPath = if (lon == 0) primeMeridianPath else meridiansPath
+      var start = true
+      for (lat in -90..90 step 6) {
+        val (nx, ny) = EqualEarthProjection.projectNormalized(lat.toDouble(), lon.toDouble())
+        val pt = EqualEarthProjection.normalizedToCanvas(nx, ny, width, height, 1f, Offset.Zero)
+        if (start) {
+          targetPath.moveTo(pt.x, pt.y)
+          start = false
+        } else {
+          targetPath.lineTo(pt.x, pt.y)
+        }
+      }
+    }
+
+    val parallelsPath = Path()
+    val equatorPath = Path()
+    for (lat in -60..60 step 30) {
+      val targetPath = if (lat == 0) equatorPath else parallelsPath
+      var start = true
+      for (lon in -180..180 step 10) {
+        val (nx, ny) = EqualEarthProjection.projectNormalized(lat.toDouble(), lon.toDouble())
+        val pt = EqualEarthProjection.normalizedToCanvas(nx, ny, width, height, 1f, Offset.Zero)
+        if (start) {
+          targetPath.moveTo(pt.x, pt.y)
+          start = false
+        } else {
+          targetPath.lineTo(pt.x, pt.y)
+        }
+      }
+    }
+
+    var ringCount = 0
+    val mergedCountriesPath = Path()
+    features.forEach { feature ->
+      feature.rings.forEach { ring ->
+        ringCount++
+        ring.forEachIndexed { idx, norm ->
+          val pt = EqualEarthProjection.normalizedToCanvas(
+            normX = norm.x,
+            normY = norm.y,
+            width = width,
+            height = height,
+            zoom = 1f,
+            pan = Offset.Zero
+          )
+          if (idx == 0) mergedCountriesPath.moveTo(pt.x, pt.y)
+          else mergedCountriesPath.lineTo(pt.x, pt.y)
+        }
+        mergedCountriesPath.close()
+      }
+    }
+
+    val elapsedNs = System.nanoTime() - startNs
+    MapPerfTracker.recordBackgroundPathBuild(features.size, ringCount, elapsedNs)
+
+    StaticWorldPaths(
+      width = width,
+      height = height,
+      globePath = globePath,
+      meridiansPath = meridiansPath,
+      primeMeridianPath = primeMeridianPath,
+      parallelsPath = parallelsPath,
+      equatorPath = equatorPath,
+      mergedCountriesPath = mergedCountriesPath,
+      buildTimeMs = MapPerfTracker.nsToMs(elapsedNs)
+    )
   }
 
   fun ensureInitialSelection(defaultPopId: String?) {

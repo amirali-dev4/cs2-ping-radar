@@ -1,12 +1,6 @@
 package com.example.features.map
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
@@ -113,36 +107,6 @@ fun WorldMapScreen(
 
   var showOriginMenu by remember { mutableStateOf(false) }
   var showManualCoordDialog by remember { mutableStateOf(false) }
-
-  val infiniteTransition = rememberInfiniteTransition(label = "equalEarthArc")
-  val arcPhase by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 40f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1200, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "arcDash"
-  )
-  val radarPulsePhase by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2200, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "radarBeaconPulse"
-  )
-  // 1800ms orbital particle cycle along Quadratic Bezier arc
-  val particleTravel by infiniteTransition.animateFloat(
-    initialValue = 0f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1800, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "bezierOrbitalParticles"
-  )
 
   val prefs = uiState.preferences
   val originLabel = if (prefs.originPreset == OriginPreset.CUSTOM) {
@@ -314,16 +278,15 @@ fun WorldMapScreen(
           )
       ) {
         EqualEarthMapCanvas(
+          staticPaths = mapState.staticPaths,
           geoFeatures = mapState.geoFeatures,
           popNodes = mapNodes,
           originLat = prefs.originLat,
           originLon = prefs.originLon,
           zoom = mapState.zoom,
           pan = mapState.pan,
+          canvasSize = mapState.canvasSize,
           selectedPopId = mapState.selectedPopId,
-          arcPhase = arcPhase,
-          radarPulsePhase = radarPulsePhase,
-          particleTravel = particleTravel,
           onCanvasSizeChanged = mapViewModel::onCanvasSizeChanged,
           onTransformGesture = mapViewModel::onTransformGesture,
           onDoubleTap = mapViewModel::onDoubleTap,
