@@ -101,8 +101,23 @@ fun CyberBackground(
     )
   }
 
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .background(Brush.verticalGradient(colors.bgGradient))
+  ) {
+    if (showParticles) {
+      StarfieldParticlesOverlay(particles = particles)
+    }
+    content()
+  }
+}
+
+@Composable
+private fun StarfieldParticlesOverlay(particles: List<StarParticle>) {
+  val colors = LocalRadarColors.current
   val infiniteTransition = rememberInfiniteTransition(label = "particles")
-  val phase by infiniteTransition.animateFloat(
+  val phaseState = infiniteTransition.animateFloat(
     initialValue = 0f,
     targetValue = (2 * PI).toFloat(),
     animationSpec = infiniteRepeatable(
@@ -112,29 +127,21 @@ fun CyberBackground(
     label = "particlePhase"
   )
 
-  Box(
-    modifier = modifier
-      .fillMaxSize()
-      .background(Brush.verticalGradient(colors.bgGradient))
-  ) {
-    if (showParticles) {
-      Canvas(modifier = Modifier.fillMaxSize()) {
-        val alphaBase = if (colors.isDark) 0.38f else 0.18f
-        particles.forEachIndexed { idx, p ->
-          val driftX = cos(phase * p.speedMultiplier + idx) * 14.dp.toPx()
-          val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * 18.dp.toPx()
-          val cx = (p.xFraction * size.width) + driftX
-          val cy = (p.yFraction * size.height) + driftY
-          val particleColor = if (p.isCyan) colors.accentCyan else colors.accentPurple
-          drawCircle(
-            color = particleColor.copy(alpha = alphaBase),
-            radius = p.radiusDp.dp.toPx(),
-            center = Offset(cx, cy)
-          )
-        }
-      }
+  Canvas(modifier = Modifier.fillMaxSize()) {
+    val phase = phaseState.value
+    val alphaBase = if (colors.isDark) 0.38f else 0.18f
+    particles.forEachIndexed { idx, p ->
+      val driftX = cos(phase * p.speedMultiplier + idx) * 14.dp.toPx()
+      val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * 18.dp.toPx()
+      val cx = (p.xFraction * size.width) + driftX
+      val cy = (p.yFraction * size.height) + driftY
+      val particleColor = if (p.isCyan) colors.accentCyan else colors.accentPurple
+      drawCircle(
+        color = particleColor.copy(alpha = alphaBase),
+        radius = p.radiusDp.dp.toPx(),
+        center = Offset(cx, cy)
+      )
     }
-    content()
   }
 }
 
@@ -156,16 +163,20 @@ fun GlassCard(
   val haptics = LocalHapticFeedback.current
   val shape = RoundedCornerShape(cornerRadius)
 
-  val shimmerTransition = rememberInfiniteTransition(label = "cardShimmer")
-  val shimmerOffset by shimmerTransition.animateFloat(
-    initialValue = -0.5f,
-    targetValue = 1.5f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "shimmerOffset"
-  )
+  val shimmerOffsetState = if (enableShimmer) {
+    val shimmerTransition = rememberInfiniteTransition(label = "cardShimmer")
+    shimmerTransition.animateFloat(
+      initialValue = -0.5f,
+      targetValue = 1.5f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Restart
+      ),
+      label = "shimmerOffset"
+    )
+  } else {
+    null
+  }
 
   val glowModifier = if (glowColor != null) {
     Modifier.drawBehind {
@@ -204,10 +215,10 @@ fun GlassCard(
     Modifier
   }
 
-  val shimmerModifier = if (enableShimmer) {
+  val shimmerModifier = if (shimmerOffsetState != null) {
     Modifier.drawWithContent {
       drawContent()
-      val xStart = size.width * shimmerOffset
+      val xStart = size.width * shimmerOffsetState.value
       drawRect(
         brush = Brush.linearGradient(
           colors = listOf(
@@ -398,16 +409,20 @@ fun RadarLogoEmblem(
   modifier: Modifier = Modifier
 ) {
   val colors = LocalRadarColors.current
-  val transition = rememberInfiniteTransition(label = "radarEmblem")
-  val sweepAngle by transition.animateFloat(
-    initialValue = 0f,
-    targetValue = 360f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 3200, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "radarSweep"
-  )
+  val sweepAngleState = if (animated) {
+    val transition = rememberInfiniteTransition(label = "radarEmblem")
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 3200, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart
+      ),
+      label = "radarSweep"
+    )
+  } else {
+    null
+  }
 
   val logoDesc = stringResource(R.string.cd_radar_logo)
   Canvas(
@@ -447,8 +462,8 @@ fun RadarLogoEmblem(
       strokeWidth = 1.2.dp.toPx()
     )
 
-    if (animated) {
-      rotate(degrees = sweepAngle, pivot = center) {
+    if (sweepAngleState != null) {
+      rotate(degrees = sweepAngleState.value, pivot = center) {
         val wedgePath = Path().apply {
           moveTo(center.x, center.y)
           lineTo(center.x + radius * 0.85f, center.y)

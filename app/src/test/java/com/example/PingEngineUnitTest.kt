@@ -479,4 +479,19 @@ class PingEngineUnitTest {
     assertEquals(5.4, uncachedSnapshot.glowShadowDrawMs, 0.0001)
     assertEquals(3.1, uncachedSnapshot.staticContinentDrawMs, 0.0001)
   }
+
+  @Test
+  fun `DisplayRefreshRateSelector picks highest refresh rate matching native resolution`() {
+    val active = DisplayModeCandidate(modeId = 1, physicalWidth = 1440, physicalHeight = 3200, refreshRate = 60f)
+    val supported = listOf(
+      active,
+      DisplayModeCandidate(modeId = 2, physicalWidth = 1440, physicalHeight = 3200, refreshRate = 90f),
+      DisplayModeCandidate(modeId = 3, physicalWidth = 1440, physicalHeight = 3200, refreshRate = 120f),
+      DisplayModeCandidate(modeId = 4, physicalWidth = 1080, physicalHeight = 2400, refreshRate = 144f)
+    )
+
+    val selected = DisplayRefreshRateSelector.selectBestMode(active, supported)
+    assertEquals(3, selected?.modeId)
+    assertEquals(120f, selected?.refreshRate ?: 0f, 0.01f)
+  }
 }

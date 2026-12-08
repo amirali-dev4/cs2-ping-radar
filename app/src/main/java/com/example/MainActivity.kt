@@ -1,6 +1,8 @@
 package com.example
 
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -108,12 +110,74 @@ private val TOP_DESTINATIONS = listOf(
   )
 )
 
+data class DisplayModeCandidate(
+  val modeId: Int,
+  val physicalWidth: Int,
+  val physicalHeight: Int,
+  val refreshRate: Float
+)
+
+object DisplayRefreshRateSelector {
+  fun selectBestMode(
+    activeMode: DisplayModeCandidate?,
+    supportedModes: List<DisplayModeCandidate>
+  ): DisplayModeCandidate? {
+    if (supportedModes.isEmpty()) return activeMode
+    val sameResolution = if (activeMode != null) {
+      supportedModes.filter {
+        it.physicalWidth == activeMode.physicalWidth &&
+          it.physicalHeight == activeMode.physicalHeight
+      }
+    } else {
+      emptyList()
+    }
+    val pool = sameResolution.ifEmpty { supportedModes }
+    return pool.maxByOrNull { it.refreshRate }
+  }
+}
+
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    requestHighestRefreshRate()
     enableEdgeToEdge()
     setContent {
       CS2PingRadarApp()
+    }
+  }
+
+  private fun requestHighestRefreshRate() {
+    runCatching {
+      val currentDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display ?: @Suppress("DEPRECATION") windowManager.defaultDisplay
+      } else {
+        @Suppress("DEPRECATION") windowManager.defaultDisplay
+      }
+      currentDisplay ?: return
+
+      val params = window.attributes
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val active = currentDisplay.mode?.let {
+          DisplayModeCandidate(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate)
+        }
+        val candidates = currentDisplay.supportedModes?.map {
+          DisplayModeCandidate(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate)
+        }.orEmpty()
+
+        val bestMode = DisplayRefreshRateSelector.selectBestMode(active, candidates)
+        if (bestMode != null) {
+          params.preferredDisplayModeId = bestMode.modeId
+          @Suppress("DEPRECATION")
+          params.preferredRefreshRate = bestMode.refreshRate
+        } else {
+          @Suppress("DEPRECATION")
+          params.preferredRefreshRate = currentDisplay.refreshRate
+        }
+      } else {
+        @Suppress("DEPRECATION")
+        params.preferredRefreshRate = currentDisplay.refreshRate
+      }
+      window.attributes = params
     }
   }
 }
