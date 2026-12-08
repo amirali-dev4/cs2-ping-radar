@@ -25,6 +25,7 @@
     <string name="home_best_pop_empty_title">Ready to Scan Valve SDR POPs</string>
     <string name="home_best_pop_empty_subtitle">Tap Start Ping Test to probe live UDP latency to official CS2 routing relays.</string>
     <string name="home_start_ping_test">Start Ping Test</string>
+    <string name="home_scanning_button">Scanning...</string>
     <string name="home_scanning">Probing %1$s…</string>
     <string name="home_last_scan">Last scan: %1$s</string>
     <string name="home_pops_count">%1$s SDR POPs</string>

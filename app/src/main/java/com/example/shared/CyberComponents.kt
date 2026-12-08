@@ -96,6 +96,7 @@ fun CyberBackground(
   showParticles: Boolean = true,
   showRadarSweep: Boolean = false,
   radarSweepActive: Boolean = false,
+  staticMesh: Boolean = false,
   content: @Composable BoxScope.() -> Unit
 ) {
   val colors = LocalRadarColors.current
@@ -130,7 +131,7 @@ fun CyberBackground(
         .fillMaxSize()
         .graphicsLayer {}
     ) {
-      LivingMeshGradientLayer(isDark = colors.isDark)
+      LivingMeshGradientLayer(isDark = colors.isDark, animated = !staticMesh)
       if (showRadarSweep) {
         TacticalRadarSweepOverlay(isScanning = radarSweepActive)
       }
@@ -238,31 +239,47 @@ private fun TacticalRadarSweepOverlay(isScanning: Boolean) {
 }
 
 @Composable
-private fun LivingMeshGradientLayer(isDark: Boolean) {
-  val transition = rememberInfiniteTransition(label = "livingMesh")
-  val driftA = transition.animateFloat(
-    initialValue = 0f,
-    targetValue = (2 * PI).toFloat(),
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 16000, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "meshDriftA"
-  )
-  val driftB = transition.animateFloat(
-    initialValue = 0f,
-    targetValue = (2 * PI).toFloat(),
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 22000, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "meshDriftB"
-  )
+private fun LivingMeshGradientLayer(
+  isDark: Boolean,
+  animated: Boolean = true
+) {
+  val driftAState = if (animated) {
+    val transition = rememberInfiniteTransition(label = "livingMesh")
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = (2 * PI).toFloat(),
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 16000, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart
+      ),
+      label = "meshDriftA"
+    )
+  } else {
+    null
+  }
+  val driftBState = if (animated) {
+    val transition = rememberInfiniteTransition(label = "livingMeshB")
+    transition.animateFloat(
+      initialValue = 0f,
+      targetValue = (2 * PI).toFloat(),
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 22000, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart
+      ),
+      label = "meshDriftB"
+    )
+  } else {
+    null
+  }
 
   val purpleCore = if (isDark) Color(0xFF4C0F8F) else Color(0xFFD9C2FF)
   val cyanCore = if (isDark) Color(0xFF005B73) else Color(0xFFB5ECFF)
   val tealCore = if (isDark) Color(0xFF033852) else Color(0xFFC5F7F0)
-  val blobAlpha = if (isDark) 0.44f else 0.55f
+  val blobAlpha = if (animated) {
+    if (isDark) 0.44f else 0.55f
+  } else {
+    if (isDark) 0.34f else 0.45f
+  }
 
   Box(
     modifier = Modifier
@@ -291,26 +308,26 @@ private fun LivingMeshGradientLayer(isDark: Boolean) {
         )
 
         onDrawBehind {
-          val a = driftA.value
-          val b = driftB.value
+          val a = driftAState?.value ?: 0.6f
+          val b = driftBState?.value ?: 1.1f
 
           translate(
-            left = w * (0.24f + 0.14f * cos(a)),
-            top = h * (0.20f + 0.10f * sin(a * 0.8f))
+            left = w * (0.24f + if (animated) 0.14f * cos(a) else 0f),
+            top = h * (0.20f + if (animated) 0.10f * sin(a * 0.8f) else -0.02f)
           ) {
             drawCircle(brush = brush1, radius = r1, center = Offset.Zero)
           }
 
           translate(
-            left = w * (0.78f - 0.16f * sin(b)),
-            top = h * (0.44f + 0.12f * cos(b * 0.9f))
+            left = w * (0.78f - if (animated) 0.16f * sin(b) else 0f),
+            top = h * (0.44f + if (animated) 0.12f * cos(b * 0.9f) else 0f)
           ) {
             drawCircle(brush = brush2, radius = r2, center = Offset.Zero)
           }
 
           translate(
-            left = w * (0.45f + 0.16f * sin(a + 1.6f)),
-            top = h * (0.80f - 0.10f * cos(b))
+            left = w * (0.45f + if (animated) 0.16f * sin(a + 1.6f) else 0f),
+            top = h * (0.80f - if (animated) 0.10f * cos(b) else 0f)
           ) {
             drawCircle(brush = brush3, radius = r3, center = Offset.Zero)
           }

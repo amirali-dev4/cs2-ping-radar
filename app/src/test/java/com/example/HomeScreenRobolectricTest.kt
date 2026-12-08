@@ -17,6 +17,7 @@ import com.example.core.model.AppThemeMode
 import com.example.core.model.Continent
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.ScanProgress
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SdrRelay
@@ -97,6 +98,7 @@ class HomeScreenRobolectricTest {
   @Test
   fun `home screen renders Valve SDR POPs in English LTR and switches at runtime to Persian RTL`() {
     var activeLanguage by mutableStateOf(AppLanguage.EN)
+    var isScanning by mutableStateOf(false)
     var observedDirection: LayoutDirection? = null
     var scanClicked = false
 
@@ -117,9 +119,13 @@ class HomeScreenRobolectricTest {
               allPops = persistentListOf(samplePops[0], samplePops[1]),
               filteredPops = persistentListOf(samplePops[0], samplePops[1]),
               bestPop = samplePops.first(),
+              scanProgress = ScanProgress(isScanning = isScanning),
               isInitialLoading = false
             ),
-            onStartScan = { scanClicked = true },
+            onStartScan = {
+              scanClicked = true
+              isScanning = true
+            },
             onRefreshSdrList = {},
             onSelectContinent = {},
             onSelectSortMode = {},
@@ -136,14 +142,21 @@ class HomeScreenRobolectricTest {
     assertEquals(LayoutDirection.Ltr, observedDirection)
     composeTestRule.onNodeWithText("BEST SDR POP FOR YOU").assertIsDisplayed()
     composeTestRule.onNodeWithText("Start Ping Test").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("bento_stat_coverage").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("bento_stat_avg_ping").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("smart_recommendation_card").assertDoesNotExist()
     composeTestRule.onNodeWithTag("sdr_info_banner").assertIsDisplayed()
     composeTestRule.onNodeWithTag("home_lazy_column")
       .performScrollToNode(androidx.compose.ui.test.hasTestTag("pop_row_dxb"))
     composeTestRule.onNodeWithTag("pop_row_dxb").assertIsDisplayed()
+
     composeTestRule.onNodeWithTag("start_ping_test_fab").performClick()
+    composeTestRule.waitForIdle()
     assertEquals(true, scanClicked)
+    composeTestRule.onNodeWithText("Scanning...").assertIsDisplayed()
 
     composeTestRule.runOnUiThread {
+      isScanning = false
       activeLanguage = AppLanguage.FA
     }
     composeTestRule.waitForIdle()

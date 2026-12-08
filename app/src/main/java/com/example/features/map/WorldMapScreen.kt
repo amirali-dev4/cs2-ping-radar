@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,7 +79,6 @@ import com.example.ui.theme.LocalRadarColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import java.util.Locale
-import kotlin.math.roundToInt
 
 @Composable
 fun WorldMapScreen(
@@ -223,27 +221,6 @@ fun WorldMapScreen(
           color = colors.accentRed,
           label = stringResource(R.string.map_legend_timeout)
         )
-        Spacer(modifier = Modifier.weight(1f))
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.ZoomIn,
-            contentDescription = null,
-            tint = colors.accentCyan,
-            modifier = Modifier.size(14.dp)
-          )
-          Text(
-            text = stringResource(
-              R.string.map_zoom_level,
-              NumberFormatter.formatInt((mapState.zoom * 100f).roundToInt(), prefs.usePersianDigits)
-            ),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.accentCyan,
-            fontWeight = FontWeight.Bold
-          )
-        }
       }
 
       // Region Focus Presets

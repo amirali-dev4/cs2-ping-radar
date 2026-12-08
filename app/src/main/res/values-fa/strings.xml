@@ -25,6 +25,7 @@
     <string name="home_best_pop_empty_title">آماده اسکن POPهای رسمی Valve SDR</string>
     <string name="home_best_pop_empty_subtitle">برای سنجش پینگ UDP لحظه‌ای به رله‌های رسمی مسیریابی CS2، دکمه شروع تست پینگ را لمس کنید.</string>
     <string name="home_start_ping_test">شروع تست پینگ</string>
+    <string name="home_scanning_button">در حال اسکن…</string>
     <string name="home_scanning">در حال تست %1$s…</string>
     <string name="home_last_scan">آخرین اسکن: %1$s</string>
     <string name="home_pops_count">%1$s گره SDR</string>
