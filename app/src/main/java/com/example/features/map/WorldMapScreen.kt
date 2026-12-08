@@ -71,8 +71,10 @@ import com.example.features.radar.RadarUiState
 import com.example.shared.AnimatedPingDisplay
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
+import com.example.shared.LiquidGlassSurface
 import com.example.shared.LocalActiveLocale
 import com.example.shared.PingStatusChip
+import com.example.shared.PredictiveBackScaleContainer
 import com.example.ui.theme.LocalRadarColors
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -84,6 +86,7 @@ fun WorldMapScreen(
   onSaveCustomOrigin: (Double, Double) -> Unit,
   onRetestPop: (String) -> Unit,
   onOpenDetail: (String) -> Unit,
+  onBack: () -> Unit = {},
   modifier: Modifier = Modifier,
   mapViewModel: MapViewModel = viewModel()
 ) {
@@ -115,7 +118,12 @@ fun WorldMapScreen(
     stringResource(prefs.originPreset.labelRes)
   }
 
-  CyberBackground(modifier = modifier, showParticles = false) {
+  PredictiveBackScaleContainer(
+    enabled = true,
+    onBack = onBack,
+    modifier = modifier
+  ) {
+  CyberBackground(showParticles = false) {
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -361,6 +369,7 @@ fun WorldMapScreen(
       }
     }
   }
+  }
 
   if (showManualCoordDialog) {
     ManualOriginDialog(
@@ -453,13 +462,13 @@ private fun MapPopOverlayCard(
   val ping = item.pingResult
   val relayText = item.pop.primaryRelay?.let { "${it.ip}:${it.port}" } ?: "--"
 
-  GlassCard(
+  LiquidGlassSurface(
     modifier = Modifier
       .fillMaxWidth()
       .testTag("map_selected_pop_card"),
-    cornerRadius = 20.dp,
-    glowColor = colors.accentCyan,
-    elevated = true
+    shape = RoundedCornerShape(24.dp),
+    cornerRadiusForGlow = 24.dp,
+    accentGlow = colors.accentCyan
   ) {
     Column(modifier = Modifier.padding(16.dp)) {
       Row(

@@ -195,4 +195,11 @@
     <string name="advisor_badge">پیشنهاد هوشمند برای این ساعت</string>
     <string name="advisor_window_insight">بر اساس %1$s تست حوالی ساعت %2$s • پایداری %3$s%%</string>
     <string name="advisor_24h_insight">بر اساس %1$s تست ۲۴ ساعته • پایداری %2$s%%</string>
+
+    <!-- Bento Quick Stats -->
+    <string name="bento_coverage_title">پوشش شبکه SDR</string>
+    <string name="bento_optimal_sub">%1$s گره عالی</string>
+    <string name="bento_avg_ping_title">میانگین پینگ</string>
+    <string name="bento_stability_sub">پایداری %1$s%%</string>
+    <string name="bento_ready_sub">آماده تست</string>
 </resources>

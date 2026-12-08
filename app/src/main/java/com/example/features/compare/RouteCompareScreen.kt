@@ -62,6 +62,7 @@ import com.example.core.util.NumberFormatter
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
+import com.example.shared.PredictiveBackScaleContainer
 import com.example.ui.theme.LocalRadarColors
 import kotlin.math.abs
 
@@ -105,6 +106,10 @@ fun RouteCompareScreen(
     }
   }
 
+  PredictiveBackScaleContainer(
+    enabled = true,
+    onBack = onBack
+  ) {
   CyberBackground {
     Column(
       modifier = Modifier
@@ -329,6 +334,7 @@ fun RouteCompareScreen(
         }
       }
     }
+  }
   }
 }
 

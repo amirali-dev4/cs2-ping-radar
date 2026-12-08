@@ -63,8 +63,18 @@ import com.example.features.radar.RadarViewModel
 import com.example.features.settings.SettingsScreen
 import com.example.features.splash.OnboardingScreen
 import com.example.features.splash.SplashScreen
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.shared.LiquidGlassSurface
 import com.example.shared.LocalActiveLocale
 import com.example.shared.ProvideAppLocale
+import com.example.shared.RadarHaptics
 import com.example.ui.theme.CS2PingRadarTheme
 import com.example.ui.theme.LocalRadarColors
 import kotlinx.coroutines.launch
@@ -215,6 +225,7 @@ fun CS2PingRadarApp(
               }
             }
             is RadarToast.ScanDone -> {
+              RadarHaptics.performSuccessPattern(localizedContext)
               val best = toast.bestPop
               val ping = best?.pingResult?.avgPingMs
               if (best != null && ping != null) {
@@ -249,43 +260,45 @@ fun CS2PingRadarApp(
           snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
           bottomBar = {
             if (showTopLevelNav && !useNavRail) {
-              NavigationBar(
-                containerColor = if (radarColors.isDark) {
-                  Color(0xE60B0C24)
-                } else {
-                  Color(0xF0FFFFFF)
-                },
-                tonalElevation = 0.dp
+              LiquidGlassSurface(
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                cornerRadiusForGlow = 24.dp,
+                accentGlow = radarColors.accentCyan.copy(alpha = 0.45f)
               ) {
-                TOP_DESTINATIONS.forEach { dest ->
-                  val selected = currentRoute == dest.route
-                  NavigationBarItem(
-                    selected = selected,
-                    onClick = {
-                      navController.navigate(dest.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                          saveState = true
+                NavigationBar(
+                  containerColor = Color.Transparent,
+                  tonalElevation = 0.dp
+                ) {
+                  TOP_DESTINATIONS.forEach { dest ->
+                    val selected = currentRoute == dest.route
+                    NavigationBarItem(
+                      selected = selected,
+                      onClick = {
+                        navController.navigate(dest.route) {
+                          popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                          }
+                          launchSingleTop = true
+                          restoreState = true
                         }
-                        launchSingleTop = true
-                        restoreState = true
-                      }
-                    },
-                    icon = {
-                      Icon(
-                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                        contentDescription = stringResource(dest.labelRes)
-                      )
-                    },
-                    label = { Text(stringResource(dest.labelRes)) },
-                    colors = NavigationBarItemDefaults.colors(
-                      selectedIconColor = radarColors.accentCyan,
-                      selectedTextColor = radarColors.accentCyan,
-                      indicatorColor = radarColors.accentCyan.copy(alpha = 0.16f),
-                      unselectedIconColor = radarColors.textSecondary,
-                      unselectedTextColor = radarColors.textSecondary
-                    ),
-                    modifier = Modifier.testTag(dest.tag)
-                  )
+                      },
+                      icon = {
+                        Icon(
+                          imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                          contentDescription = stringResource(dest.labelRes)
+                        )
+                      },
+                      label = { Text(stringResource(dest.labelRes)) },
+                      colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = radarColors.accentCyan,
+                        selectedTextColor = radarColors.accentCyan,
+                        indicatorColor = radarColors.accentCyan.copy(alpha = 0.18f),
+                        unselectedIconColor = radarColors.textSecondary,
+                        unselectedTextColor = radarColors.textSecondary
+                      ),
+                      modifier = Modifier.testTag(dest.tag)
+                    )
+                  }
                 }
               }
             }
@@ -297,50 +310,58 @@ fun CS2PingRadarApp(
               .padding(innerPadding)
           ) {
             if (showTopLevelNav && useNavRail) {
-              NavigationRail(
-                containerColor = if (radarColors.isDark) {
-                  Color(0xE60B0C24)
-                } else {
-                  Color(0xF0FFFFFF)
-                }
+              LiquidGlassSurface(
+                modifier = Modifier.fillMaxHeight(),
+                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                cornerRadiusForGlow = 24.dp,
+                accentGlow = radarColors.accentCyan.copy(alpha = 0.35f)
               ) {
-                TOP_DESTINATIONS.forEach { dest ->
-                  val selected = currentRoute == dest.route
-                  NavigationRailItem(
-                    selected = selected,
-                    onClick = {
-                      navController.navigate(dest.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                          saveState = true
+                NavigationRail(
+                  containerColor = Color.Transparent
+                ) {
+                  TOP_DESTINATIONS.forEach { dest ->
+                    val selected = currentRoute == dest.route
+                    NavigationRailItem(
+                      selected = selected,
+                      onClick = {
+                        navController.navigate(dest.route) {
+                          popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                          }
+                          launchSingleTop = true
+                          restoreState = true
                         }
-                        launchSingleTop = true
-                        restoreState = true
-                      }
-                    },
-                    icon = {
-                      Icon(
-                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                        contentDescription = stringResource(dest.labelRes)
-                      )
-                    },
-                    label = { Text(stringResource(dest.labelRes)) },
-                    colors = NavigationRailItemDefaults.colors(
-                      selectedIconColor = radarColors.accentCyan,
-                      selectedTextColor = radarColors.accentCyan,
-                      indicatorColor = radarColors.accentCyan.copy(alpha = 0.16f),
-                      unselectedIconColor = radarColors.textSecondary,
-                      unselectedTextColor = radarColors.textSecondary
-                    ),
-                    modifier = Modifier.testTag(dest.tag)
-                  )
+                      },
+                      icon = {
+                        Icon(
+                          imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                          contentDescription = stringResource(dest.labelRes)
+                        )
+                      },
+                      label = { Text(stringResource(dest.labelRes)) },
+                      colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = radarColors.accentCyan,
+                        selectedTextColor = radarColors.accentCyan,
+                        indicatorColor = radarColors.accentCyan.copy(alpha = 0.18f),
+                        unselectedIconColor = radarColors.textSecondary,
+                        unselectedTextColor = radarColors.textSecondary
+                      ),
+                      modifier = Modifier.testTag(dest.tag)
+                    )
+                  }
                 }
               }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+            @OptIn(ExperimentalSharedTransitionApi::class)
+            SharedTransitionLayout(modifier = Modifier.weight(1f).fillMaxSize()) {
               NavHost(
                 navController = navController,
-                startDestination = RadarRoutes.SPLASH
+                startDestination = RadarRoutes.SPLASH,
+                enterTransition = { fadeIn() + scaleIn(initialScale = 0.96f) },
+                exitTransition = { fadeOut() },
+                popEnterTransition = { fadeIn() + scaleIn(initialScale = 0.94f) },
+                popExitTransition = { fadeOut() + scaleOut(targetScale = 0.90f) }
               ) {
                 composable(RadarRoutes.SPLASH) {
                   SplashScreen(
@@ -391,7 +412,9 @@ fun CS2PingRadarApp(
                         launchSingleTop = true
                         restoreState = true
                       }
-                    }
+                    },
+                    sharedTransitionScope = this@SharedTransitionLayout,
+                    animatedVisibilityScope = this@composable
                   )
                 }
 
@@ -414,7 +437,8 @@ fun CS2PingRadarApp(
                     onRetestPop = viewModel::retestPop,
                     onOpenDetail = { popId ->
                       navController.navigate(RadarRoutes.detail(popId))
-                    }
+                    },
+                    onBack = { navController.popBackStack() }
                   )
                 }
 
@@ -429,7 +453,8 @@ fun CS2PingRadarApp(
                     onSelectOriginPreset = viewModel::setOriginPreset,
                     onSaveCustomOrigin = viewModel::setCustomOrigin,
                     onRefreshSdrList = { viewModel.refreshSdrList(showToast = true) },
-                    onClearCache = viewModel::clearHistoryAndCache
+                    onClearCache = viewModel::clearHistoryAndCache,
+                    onBack = { navController.popBackStack() }
                   )
                 }
 
@@ -458,7 +483,9 @@ fun CS2PingRadarApp(
                             localizedContext.getString(R.string.detail_copied_toast, endpoint)
                           )
                         }
-                      }
+                      },
+                      sharedTransitionScope = this@SharedTransitionLayout,
+                      animatedVisibilityScope = this@composable
                     )
                   }
                 }

@@ -75,7 +75,8 @@ private data class StarParticle(
 )
 
 /**
- * Full-screen cyberpunk gradient canvas with subtle animated floating neon particles.
+ * Full-screen living aurora mesh gradient canvas with slow organic breathing motion
+ * in deep purple and dark cyan tones (hardware-accelerated draw phase, zero recompositions).
  */
 @Composable
 fun CyberBackground(
@@ -106,10 +107,103 @@ fun CyberBackground(
       .fillMaxSize()
       .background(Brush.verticalGradient(colors.bgGradient))
   ) {
+    LivingMeshGradientLayer(isDark = colors.isDark)
     if (showParticles) {
       StarfieldParticlesOverlay(particles = particles)
     }
     content()
+  }
+}
+
+@Composable
+private fun LivingMeshGradientLayer(isDark: Boolean) {
+  val transition = rememberInfiniteTransition(label = "livingMesh")
+  val driftA = transition.animateFloat(
+    initialValue = 0f,
+    targetValue = (2 * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 16000, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "meshDriftA"
+  )
+  val driftB = transition.animateFloat(
+    initialValue = 0f,
+    targetValue = (2 * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 22000, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "meshDriftB"
+  )
+
+  val purpleCore = if (isDark) Color(0xFF4C0F8F) else Color(0xFFD9C2FF)
+  val cyanCore = if (isDark) Color(0xFF005B73) else Color(0xFFB5ECFF)
+  val violetCore = if (isDark) Color(0xFF2B0A5E) else Color(0xFFE3D5FF)
+  val tealCore = if (isDark) Color(0xFF033852) else Color(0xFFC5F7F0)
+  val blobAlpha = if (isDark) 0.42f else 0.55f
+
+  Canvas(modifier = Modifier.fillMaxSize()) {
+    val w = size.width
+    val h = size.height
+    val a = driftA.value
+    val b = driftB.value
+
+    val p1 = Offset(
+      x = w * (0.22f + 0.14f * cos(a)),
+      y = h * (0.18f + 0.10f * sin(a * 0.8f))
+    )
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(purpleCore.copy(alpha = blobAlpha), Color.Transparent),
+        center = p1,
+        radius = w * 0.85f
+      ),
+      radius = w * 0.85f,
+      center = p1
+    )
+
+    val p2 = Offset(
+      x = w * (0.80f - 0.16f * sin(b)),
+      y = h * (0.38f + 0.12f * cos(b * 0.9f))
+    )
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(cyanCore.copy(alpha = blobAlpha * 0.9f), Color.Transparent),
+        center = p2,
+        radius = w * 0.90f
+      ),
+      radius = w * 0.90f,
+      center = p2
+    )
+
+    val p3 = Offset(
+      x = w * (0.35f + 0.18f * sin(a + 1.6f)),
+      y = h * (0.76f - 0.11f * cos(b))
+    )
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(tealCore.copy(alpha = blobAlpha * 0.85f), Color.Transparent),
+        center = p3,
+        radius = w * 0.82f
+      ),
+      radius = w * 0.82f,
+      center = p3
+    )
+
+    val p4 = Offset(
+      x = w * (0.74f + 0.12f * cos(b + 2.2f)),
+      y = h * (0.88f + 0.08f * sin(a))
+    )
+    drawCircle(
+      brush = Brush.radialGradient(
+        colors = listOf(violetCore.copy(alpha = blobAlpha * 0.95f), Color.Transparent),
+        center = p4,
+        radius = w * 0.78f
+      ),
+      radius = w * 0.78f,
+      center = p4
+    )
   }
 }
 
@@ -129,7 +223,7 @@ private fun StarfieldParticlesOverlay(particles: List<StarParticle>) {
 
   Canvas(modifier = Modifier.fillMaxSize()) {
     val phase = phaseState.value
-    val alphaBase = if (colors.isDark) 0.38f else 0.18f
+    val alphaBase = if (colors.isDark) 0.34f else 0.16f
     particles.forEachIndexed { idx, p ->
       val driftX = cos(phase * p.speedMultiplier + idx) * 14.dp.toPx()
       val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * 18.dp.toPx()
@@ -235,14 +329,28 @@ fun GlassCard(
     Modifier
   }
 
+  val noiseBrush = rememberFrostedNoiseBrush(alpha = if (colors.isDark) 0.03f else 0.02f)
+
+  val specularBorderBrush = Brush.linearGradient(
+    colors = listOf(
+      Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.7f),
+      colors.glassBorderStart,
+      colors.glassBorderEnd,
+      Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.35f)
+    )
+  )
+
   Box(
     modifier = modifier
       .then(glowModifier)
       .clip(shape)
       .background(if (elevated) colors.glassSurfaceElevated else colors.glassSurface)
+      .drawBehind {
+        drawRect(brush = noiseBrush)
+      }
       .border(
         width = 1.dp,
-        brush = Brush.linearGradient(listOf(colors.glassBorderStart, colors.glassBorderEnd)),
+        brush = specularBorderBrush,
         shape = shape
       )
       .then(clickModifier)

@@ -1,6 +1,9 @@
 package com.example.features.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -26,14 +29,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
@@ -42,8 +48,7 @@ import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -53,7 +58,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,38 +65,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.model.Continent
-import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SortMode
 import com.example.core.util.NumberFormatter
 import com.example.features.radar.RadarUiState
-import com.example.shared.AnimatedPingDisplay
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.GlassSkeletonRow
 import com.example.shared.LocalActiveLocale
-import com.example.shared.PingStatusChip
+import com.example.shared.RadarHaptics
 import com.example.shared.RadarLogoEmblem
+import com.example.shared.rememberRadarHaptics
 import com.example.ui.theme.LocalRadarColors
-import com.example.ui.theme.pingStatusColor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
   uiState: RadarUiState,
@@ -104,11 +106,13 @@ fun HomeScreen(
   onPopClick: (String) -> Unit,
   onOpenCompare: () -> Unit,
   onOpenSettings: () -> Unit,
+  sharedTransitionScope: SharedTransitionScope? = null,
+  animatedVisibilityScope: AnimatedVisibilityScope? = null,
   modifier: Modifier = Modifier
 ) {
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
-  val haptics = LocalHapticFeedback.current
+  val radarHaptics = rememberRadarHaptics()
   var showSearchBar by remember { mutableStateOf(false) }
 
   CyberBackground(modifier = modifier) {
@@ -124,11 +128,18 @@ fun HomeScreen(
           uiState = uiState,
           showSearchBar = showSearchBar,
           onToggleSearch = {
+            radarHaptics.selectionTick()
             showSearchBar = !showSearchBar
             if (!showSearchBar) onSearchQueryChange("")
           },
-          onOpenCompare = onOpenCompare,
-          onOpenSettings = onOpenSettings
+          onOpenCompare = {
+            radarHaptics.selectionTick()
+            onOpenCompare()
+          },
+          onOpenSettings = {
+            radarHaptics.selectionTick()
+            onOpenSettings()
+          }
         )
 
         AnimatedVisibility(visible = showSearchBar) {
@@ -239,6 +250,10 @@ fun HomeScreen(
                 usePersianDigits = uiState.preferences.usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }
               )
+              BentoQuickStatsRow(
+                allPops = uiState.allPops,
+                usePersianDigits = uiState.preferences.usePersianDigits
+              )
               uiState.smartRecommendation?.let { rec ->
                 SmartRecommendationCard(
                   recommendation = rec,
@@ -260,7 +275,7 @@ fun HomeScreen(
                 .weight(0.58f)
                 .fillMaxHeight()
             ) {
-              PopListContent(
+              PopBentoGridContent(
                 uiState = uiState,
                 isPersian = localeInfo.isPersian,
                 onPopClick = onPopClick,
@@ -268,12 +283,42 @@ fun HomeScreen(
                 onClearFilters = {
                   onSelectContinent(Continent.ALL)
                   onSearchQueryChange("")
-                }
+                },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope
               )
             }
           }
         } else {
-          LazyColumn(
+          val gridState = rememberLazyGridState()
+          AttachScrollHaptics(gridState = gridState)
+
+          val scannedPops = remember(uiState.allPops) {
+            uiState.allPops.mapNotNull { it.pingResult }
+          }
+          val reachablePings = remember(scannedPops) {
+            scannedPops.mapNotNull { it.avgPingMs }
+          }
+          val optimalCount = remember(scannedPops) {
+            scannedPops.count { (it.avgPingMs ?: Int.MAX_VALUE) <= 60 }
+          }
+          val avgPingText = if (reachablePings.isNotEmpty()) {
+            "${NumberFormatter.formatInt(reachablePings.average().toInt(), uiState.preferences.usePersianDigits)} ${stringResource(R.string.unit_ms)}"
+          } else {
+            stringResource(R.string.ping_untested)
+          }
+          val avgStability = if (scannedPops.isNotEmpty()) {
+            scannedPops.map { it.stabilityScore }.average().toInt()
+          } else {
+            null
+          }
+          val coverageValue = "${NumberFormatter.formatInt(scannedPops.size, uiState.preferences.usePersianDigits)}/${
+            NumberFormatter.formatInt(uiState.allPops.size, uiState.preferences.usePersianDigits)
+          }"
+
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
             modifier = Modifier
               .fillMaxSize()
               .testTag("home_lazy_column"),
@@ -281,11 +326,12 @@ fun HomeScreen(
               start = 16.dp,
               end = 16.dp,
               top = 8.dp,
-              bottom = 100.dp
+              bottom = 104.dp
             ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
           ) {
-            item(key = "best_hero") {
+            item(key = "best_hero", span = { GridItemSpan(2) }) {
               BestPopHeroCard(
                 bestPop = uiState.bestPop,
                 isPersian = localeInfo.isPersian,
@@ -294,8 +340,42 @@ fun HomeScreen(
               )
             }
 
+            item(key = "bento_coverage", span = { GridItemSpan(1) }) {
+              BentoQuickStatCard(
+                title = stringResource(R.string.bento_coverage_title),
+                value = coverageValue,
+                subtitle = stringResource(
+                  R.string.bento_optimal_sub,
+                  NumberFormatter.formatInt(optimalCount, uiState.preferences.usePersianDigits)
+                ),
+                icon = Icons.Rounded.Radar,
+                accent = colors.accentCyan,
+                usePersianDigits = uiState.preferences.usePersianDigits,
+                modifier = Modifier.testTag("bento_stat_coverage")
+              )
+            }
+
+            item(key = "bento_avg_ping", span = { GridItemSpan(1) }) {
+              BentoQuickStatCard(
+                title = stringResource(R.string.bento_avg_ping_title),
+                value = avgPingText,
+                subtitle = if (avgStability != null) {
+                  stringResource(
+                    R.string.bento_stability_sub,
+                    NumberFormatter.formatInt(avgStability, uiState.preferences.usePersianDigits)
+                  )
+                } else {
+                  stringResource(R.string.bento_ready_sub)
+                },
+                icon = Icons.Rounded.Speed,
+                accent = colors.accentGreen,
+                usePersianDigits = uiState.preferences.usePersianDigits,
+                modifier = Modifier.testTag("bento_stat_avg_ping")
+              )
+            }
+
             if (uiState.smartRecommendation != null) {
-              item(key = "smart_advisor") {
+              item(key = "smart_advisor", span = { GridItemSpan(2) }) {
                 SmartRecommendationCard(
                   recommendation = uiState.smartRecommendation,
                   isPersian = localeInfo.isPersian,
@@ -305,11 +385,11 @@ fun HomeScreen(
               }
             }
 
-            item(key = "sdr_info_banner") {
+            item(key = "sdr_info_banner", span = { GridItemSpan(2) }) {
               ValveSdrInfoBanner()
             }
 
-            item(key = "controls") {
+            item(key = "controls", span = { GridItemSpan(2) }) {
               SortAndRegionSection(
                 selectedContinent = uiState.selectedContinent,
                 sortMode = uiState.sortMode,
@@ -319,15 +399,15 @@ fun HomeScreen(
             }
 
             if (uiState.isInitialLoading || uiState.isRefreshingSdrList) {
-              items(5) {
+              items(5, span = { GridItemSpan(2) }) {
                 GlassSkeletonRow()
               }
             } else if (uiState.allPops.isEmpty()) {
-              item(key = "empty_sdr") {
+              item(key = "empty_sdr", span = { GridItemSpan(2) }) {
                 EmptySdrCacheState(onFetchNow = onRefreshSdrList)
               }
             } else if (uiState.filteredPops.isEmpty()) {
-              item(key = "empty_filtered") {
+              item(key = "empty_filtered", span = { GridItemSpan(2) }) {
                 EmptyFilteredState(
                   onClearFilters = {
                     onSelectContinent(Continent.ALL)
@@ -336,17 +416,36 @@ fun HomeScreen(
                 )
               }
             } else {
+              val lastIdx = uiState.filteredPops.lastIndex
               itemsIndexed(
                 items = uiState.filteredPops,
-                key = { _, item -> item.pop.id }
+                key = { _, item -> item.pop.id },
+                span = { index, _ ->
+                  val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
+                  GridItemSpan(if (isWideBento) 2 else 1)
+                }
               ) { index, item ->
+                val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
                 StaggeredPopItem(index = index) {
-                  SdrPopPingRow(
-                    item = item,
-                    isPersian = localeInfo.isPersian,
-                    usePersianDigits = uiState.preferences.usePersianDigits,
-                    onClick = { onPopClick(item.pop.id) }
-                  )
+                  if (isWideBento) {
+                    SdrPopPingRow(
+                      item = item,
+                      isPersian = localeInfo.isPersian,
+                      usePersianDigits = uiState.preferences.usePersianDigits,
+                      onClick = { onPopClick(item.pop.id) },
+                      sharedTransitionScope = sharedTransitionScope,
+                      animatedVisibilityScope = animatedVisibilityScope
+                    )
+                  } else {
+                    SdrPopBentoTile(
+                      item = item,
+                      isPersian = localeInfo.isPersian,
+                      usePersianDigits = uiState.preferences.usePersianDigits,
+                      onClick = { onPopClick(item.pop.id) },
+                      sharedTransitionScope = sharedTransitionScope,
+                      animatedVisibilityScope = animatedVisibilityScope
+                    )
+                  }
                 }
               }
             }
@@ -367,7 +466,7 @@ fun HomeScreen(
 
       FloatingActionButton(
         onClick = {
-          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+          radarHaptics.heavyThud()
           onStartScan()
         },
         containerColor = if (uiState.scanProgress.isScanning) colors.accentPurple else colors.accentCyan,
@@ -404,13 +503,93 @@ fun HomeScreen(
 }
 
 @Composable
+private fun AttachScrollHaptics(gridState: LazyGridState) {
+  val radarHaptics = rememberRadarHaptics()
+  LaunchedEffect(gridState) {
+    snapshotFlow { gridState.firstVisibleItemIndex }
+      .distinctUntilChanged()
+      .drop(1)
+      .collect {
+        if (gridState.isScrollInProgress) {
+          radarHaptics.scrollTick()
+        }
+      }
+  }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun PopBentoGridContent(
+  uiState: RadarUiState,
+  isPersian: Boolean,
+  onPopClick: (String) -> Unit,
+  onRefreshSdrList: () -> Unit,
+  onClearFilters: () -> Unit,
+  sharedTransitionScope: SharedTransitionScope?,
+  animatedVisibilityScope: AnimatedVisibilityScope?
+) {
+  val gridState = rememberLazyGridState()
+  AttachScrollHaptics(gridState = gridState)
+
+  LazyVerticalGrid(
+    columns = GridCells.Fixed(2),
+    state = gridState,
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(top = 8.dp, bottom = 100.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
+  ) {
+    if (uiState.isInitialLoading || uiState.isRefreshingSdrList) {
+      items(5, span = { GridItemSpan(2) }) { GlassSkeletonRow() }
+    } else if (uiState.allPops.isEmpty()) {
+      item(span = { GridItemSpan(2) }) { EmptySdrCacheState(onFetchNow = onRefreshSdrList) }
+    } else if (uiState.filteredPops.isEmpty()) {
+      item(span = { GridItemSpan(2) }) { EmptyFilteredState(onClearFilters = onClearFilters) }
+    } else {
+      val lastIdx = uiState.filteredPops.lastIndex
+      itemsIndexed(
+        items = uiState.filteredPops,
+        key = { _, item -> item.pop.id },
+        span = { index, _ ->
+          val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
+          GridItemSpan(if (isWideBento) 2 else 1)
+        }
+      ) { index, item ->
+        val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
+        StaggeredPopItem(index = index) {
+          if (isWideBento) {
+            SdrPopPingRow(
+              item = item,
+              isPersian = isPersian,
+              usePersianDigits = uiState.preferences.usePersianDigits,
+              onClick = { onPopClick(item.pop.id) },
+              sharedTransitionScope = sharedTransitionScope,
+              animatedVisibilityScope = animatedVisibilityScope
+            )
+          } else {
+            SdrPopBentoTile(
+              item = item,
+              isPersian = isPersian,
+              usePersianDigits = uiState.preferences.usePersianDigits,
+              onClick = { onPopClick(item.pop.id) },
+              sharedTransitionScope = sharedTransitionScope,
+              animatedVisibilityScope = animatedVisibilityScope
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun ValveSdrInfoBanner() {
   val colors = LocalRadarColors.current
   GlassCard(
     modifier = Modifier
       .fillMaxWidth()
       .testTag("sdr_info_banner"),
-    cornerRadius = 16.dp
+    cornerRadius = 18.dp
   ) {
     Row(
       modifier = Modifier
@@ -531,214 +710,6 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun SmartRecommendationCard(
-  recommendation: com.example.core.model.SmartRecommendation,
-  isPersian: Boolean,
-  usePersianDigits: Boolean,
-  onClick: () -> Unit
-) {
-  val colors = LocalRadarColors.current
-  val pop = recommendation.pop.pop
-  val formattedHour = "${NumberFormatter.formatInt(recommendation.targetHour, usePersianDigits).padStart(2, '0')}:00"
-  val samplesStr = NumberFormatter.formatInt(recommendation.sampleCount, usePersianDigits)
-  val expectedPingStr = NumberFormatter.formatInt(recommendation.expectedPingMs, usePersianDigits)
-  val stabilityStr = NumberFormatter.formatInt(recommendation.hourlyStabilityScore, usePersianDigits)
-
-  GlassCard(
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("smart_recommendation_card"),
-    cornerRadius = 18.dp,
-    glowColor = colors.accentPurple,
-    onClick = onClick
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 12.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.AutoAwesome,
-        contentDescription = null,
-        tint = colors.accentPurple,
-        modifier = Modifier.size(22.dp)
-      )
-      Spacer(modifier = Modifier.width(10.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = stringResource(R.string.advisor_badge),
-          style = MaterialTheme.typography.labelSmall,
-          color = colors.accentPurple,
-          fontWeight = FontWeight.Bold
-        )
-        Text(
-          text = "${pop.flag} ${pop.localizedDisplayTitle(isPersian)}",
-          style = MaterialTheme.typography.titleMedium,
-          color = colors.textPrimary,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        Text(
-          text = if (recommendation.usedHourWindow) {
-            stringResource(R.string.advisor_window_insight, samplesStr, formattedHour, stabilityStr)
-          } else {
-            stringResource(R.string.advisor_24h_insight, samplesStr, stabilityStr)
-          },
-          style = MaterialTheme.typography.labelSmall,
-          color = colors.textSecondary
-        )
-      }
-      Spacer(modifier = Modifier.width(8.dp))
-      Column(horizontalAlignment = Alignment.End) {
-        Text(
-          text = "$expectedPingStr ${stringResource(R.string.unit_ms)}",
-          style = MaterialTheme.typography.titleMedium,
-          color = colors.accentCyan,
-          fontWeight = FontWeight.Bold
-        )
-        if (recommendation.deltaFrom24hMs != 0) {
-          val sign = if (recommendation.deltaFrom24hMs > 0) "+" else "-"
-          val deltaVal = NumberFormatter.formatInt(kotlin.math.abs(recommendation.deltaFrom24hMs), usePersianDigits)
-          Text(
-            text = "$sign$deltaVal ms vs 24h",
-            style = MaterialTheme.typography.labelSmall,
-            color = if (recommendation.deltaFrom24hMs <= 0) colors.accentGreen else colors.accentYellow
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun BestPopHeroCard(
-  bestPop: SdrPopWithPing?,
-  isPersian: Boolean,
-  usePersianDigits: Boolean,
-  onClick: (SdrPopWithPing) -> Unit
-) {
-  val colors = LocalRadarColors.current
-
-  GlassCard(
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("best_pop_card"),
-    cornerRadius = 24.dp,
-    glowColor = colors.accentCyan,
-    enableShimmer = bestPop != null,
-    elevated = true,
-    onClick = bestPop?.let { item -> { onClick(item) } }
-  ) {
-    if (bestPop == null) {
-      Column(modifier = Modifier.padding(20.dp)) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(colors.accentCyan.copy(alpha = 0.16f))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-        ) {
-          Text(
-            text = stringResource(R.string.home_best_pop_badge),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.accentCyan,
-            fontWeight = FontWeight.Bold
-          )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text(
-          text = stringResource(R.string.home_best_pop_empty_title),
-          style = MaterialTheme.typography.titleLarge,
-          color = colors.textPrimary
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = stringResource(R.string.home_best_pop_empty_subtitle),
-          style = MaterialTheme.typography.bodyMedium,
-          color = colors.textSecondary
-        )
-      }
-    } else {
-      val ping = bestPop.pingResult
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(20.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(50))
-              .background(
-                Brush.horizontalGradient(
-                  listOf(
-                    colors.accentCyan.copy(alpha = 0.22f),
-                    colors.accentPurple.copy(alpha = 0.22f)
-                  )
-                )
-              )
-              .padding(horizontal = 10.dp, vertical = 4.dp)
-          ) {
-            Text(
-              text = stringResource(R.string.home_best_pop_badge),
-              style = MaterialTheme.typography.labelSmall,
-              color = colors.accentCyan,
-              fontWeight = FontWeight.Bold
-            )
-          }
-          Spacer(modifier = Modifier.height(12.dp))
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-              text = bestPop.pop.flag,
-              fontSize = 32.sp
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-              Text(
-                text = bestPop.pop.localizedDisplayTitle(isPersian),
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = "${bestPop.pop.id.uppercase()} • ${bestPop.pop.primaryRelay?.ip ?: "--"}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary
-              )
-            }
-          }
-          Spacer(modifier = Modifier.height(10.dp))
-          if (ping != null) {
-            Text(
-              text = "${stringResource(R.string.detail_jitter)}: ${
-                NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)
-              } ${stringResource(R.string.unit_ms)}  •  ${stringResource(R.string.detail_stability_score)}: ${
-                NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)
-              }${stringResource(R.string.unit_percent)}",
-              style = MaterialTheme.typography.labelMedium,
-              color = colors.textSecondary
-            )
-          }
-        }
-
-        Column(horizontalAlignment = Alignment.End) {
-          AnimatedPingDisplay(
-            pingMs = ping?.avgPingMs,
-            status = bestPop.effectiveStatus,
-            usePersianDigits = usePersianDigits,
-            fontSize = 42.sp
-          )
-          Spacer(modifier = Modifier.height(6.dp))
-          PingStatusChip(status = bestPop.effectiveStatus)
-        }
-      }
-    }
-  }
-}
-
-@Composable
 private fun SortAndRegionSection(
   selectedContinent: Continent,
   sortMode: SortMode,
@@ -746,7 +717,7 @@ private fun SortAndRegionSection(
   onSelectSortMode: (SortMode) -> Unit
 ) {
   val colors = LocalRadarColors.current
-  val haptics = LocalHapticFeedback.current
+  val radarHaptics = rememberRadarHaptics()
 
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
@@ -783,7 +754,7 @@ private fun SortAndRegionSection(
                 shape = RoundedCornerShape(50)
               )
               .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                radarHaptics.selectionTick()
                 onSelectSortMode(mode)
               }
               .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -818,7 +789,7 @@ private fun SortAndRegionSection(
               shape = RoundedCornerShape(14.dp)
             )
             .clickable {
-              haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+              radarHaptics.selectionTick()
               onSelectContinent(continent)
             }
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -837,43 +808,6 @@ private fun SortAndRegionSection(
 }
 
 @Composable
-private fun PopListContent(
-  uiState: RadarUiState,
-  isPersian: Boolean,
-  onPopClick: (String) -> Unit,
-  onRefreshSdrList: () -> Unit,
-  onClearFilters: () -> Unit
-) {
-  LazyColumn(
-    modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(top = 8.dp, bottom = 100.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp)
-  ) {
-    if (uiState.isInitialLoading || uiState.isRefreshingSdrList) {
-      items(5) { GlassSkeletonRow() }
-    } else if (uiState.allPops.isEmpty()) {
-      item { EmptySdrCacheState(onFetchNow = onRefreshSdrList) }
-    } else if (uiState.filteredPops.isEmpty()) {
-      item { EmptyFilteredState(onClearFilters = onClearFilters) }
-    } else {
-      itemsIndexed(
-        items = uiState.filteredPops,
-        key = { _, item -> item.pop.id }
-      ) { index, item ->
-        StaggeredPopItem(index = index) {
-          SdrPopPingRow(
-            item = item,
-            isPersian = isPersian,
-            usePersianDigits = uiState.preferences.usePersianDigits,
-            onClick = { onPopClick(item.pop.id) }
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
 private fun StaggeredPopItem(
   index: Int,
   content: @Composable () -> Unit
@@ -881,173 +815,21 @@ private fun StaggeredPopItem(
   var visible by remember { mutableStateOf(index > 10) }
   LaunchedEffect(Unit) {
     if (!visible) {
-      delay((index.coerceAtMost(10) * 50L))
+      delay((index.coerceAtMost(10) * 45L))
       visible = true
     }
   }
   val progress by animateFloatAsState(
     targetValue = if (visible) 1f else 0f,
-    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+    animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
     label = "staggerAlpha"
   )
   Box(
     modifier = Modifier.graphicsLayer {
       alpha = progress
-      translationY = (1f - progress) * 18.dp.toPx()
+      translationY = (1f - progress) * 16.dp.toPx()
     }
   ) {
     content()
-  }
-}
-
-@Composable
-fun SdrPopPingRow(
-  item: SdrPopWithPing,
-  isPersian: Boolean,
-  usePersianDigits: Boolean,
-  onClick: () -> Unit
-) {
-  val colors = LocalRadarColors.current
-  val status = item.effectiveStatus
-  val statusColor = pingStatusColor(status, colors.isDark)
-  val pingMs = item.pingResult?.avgPingMs
-  val barFraction = when {
-    pingMs == null -> 0.08f
-    else -> (1f - (pingMs.toFloat() / 240f)).coerceIn(0.12f, 1f)
-  }
-
-  val title = item.pop.localizedDisplayTitle(isPersian)
-  val relayLabel = item.pop.primaryRelay?.let { "${it.ip}:${it.port}" } ?: item.pop.id.uppercase()
-  val pingDesc = pingMs?.let { "$it ms" } ?: stringResource(R.string.ping_untested)
-  val rowDesc = stringResource(R.string.cd_pop_row, title, relayLabel, pingDesc)
-
-  GlassCard(
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("pop_row_${item.pop.id}"),
-    cornerRadius = 18.dp,
-    onClick = onClick,
-    clickContentDescription = rowDesc
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 14.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Text(
-        text = item.pop.flag,
-        fontSize = 28.sp
-      )
-      Spacer(modifier = Modifier.width(12.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = title,
-          style = MaterialTheme.typography.titleMedium,
-          color = colors.textPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-          text = "${item.pop.id.uppercase()} • $relayLabel",
-          style = MaterialTheme.typography.bodyMedium,
-          color = colors.textSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(CircleShape)
-            .background(colors.glassSurfaceElevated)
-        ) {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth(barFraction)
-              .fillMaxHeight()
-              .clip(CircleShape)
-              .background(
-                Brush.horizontalGradient(
-                  listOf(statusColor.copy(alpha = 0.7f), statusColor)
-                )
-              )
-          )
-        }
-      }
-      Spacer(modifier = Modifier.width(14.dp))
-      Column(horizontalAlignment = Alignment.End) {
-        AnimatedPingDisplay(
-          pingMs = pingMs,
-          status = status,
-          usePersianDigits = usePersianDigits,
-          fontSize = 24.sp
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        PingStatusChip(status = status)
-      }
-    }
-  }
-}
-
-@Composable
-private fun EmptySdrCacheState(onFetchNow: () -> Unit) {
-  val colors = LocalRadarColors.current
-  GlassCard(modifier = Modifier.fillMaxWidth()) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-      Text(
-        text = stringResource(R.string.home_empty_sdr_cache),
-        style = MaterialTheme.typography.bodyLarge,
-        color = colors.textSecondary
-      )
-      Spacer(modifier = Modifier.height(12.dp))
-      Button(
-        onClick = onFetchNow,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = colors.accentCyan,
-          contentColor = if (colors.isDark) Color(0xFF00141A) else Color.White
-        ),
-        shape = RoundedCornerShape(14.dp)
-      ) {
-        Text(
-          text = stringResource(R.string.home_fetch_sdr_now),
-          fontWeight = FontWeight.Bold
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun EmptyFilteredState(onClearFilters: () -> Unit) {
-  val colors = LocalRadarColors.current
-  GlassCard(modifier = Modifier.fillMaxWidth()) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-      Text(
-        text = stringResource(R.string.home_no_pops_match),
-        style = MaterialTheme.typography.bodyLarge,
-        color = colors.textSecondary
-      )
-      Spacer(modifier = Modifier.height(10.dp))
-      TextButton(onClick = onClearFilters) {
-        Text(
-          text = stringResource(R.string.home_clear_filters),
-          color = colors.accentCyan,
-          fontWeight = FontWeight.Bold
-        )
-      }
-    }
   }
 }

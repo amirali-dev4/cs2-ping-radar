@@ -599,4 +599,13 @@ class PingEngineUnitTest {
     assertTrue(rec.usedHourWindow)
     assertEquals(2, rec.sampleCount)
   }
+
+  @Test
+  fun `RadarHaptics success waveform defines valid matching timing and amplitude arrays`() {
+    val spec = com.example.shared.RadarHaptics.SUCCESS_WAVEFORM
+    assertEquals(spec.timingsMs.size, spec.amplitudes.size)
+    assertTrue(spec.timingsMs.size >= 4)
+    assertTrue(spec.amplitudes.all { it in 0..255 })
+    assertTrue(spec.amplitudes.any { it > 0 })
+  }
 }

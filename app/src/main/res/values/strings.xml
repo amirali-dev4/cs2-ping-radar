@@ -195,4 +195,11 @@
     <string name="advisor_badge">SMART PICK FOR THIS HOUR</string>
     <string name="advisor_window_insight">Based on %1$s samples near %2$s • %3$s%% stability</string>
     <string name="advisor_24h_insight">Based on %1$s 24h samples • %2$s%% stability</string>
+
+    <!-- Bento Quick Stats -->
+    <string name="bento_coverage_title">SDR Coverage</string>
+    <string name="bento_optimal_sub">%1$s optimal nodes</string>
+    <string name="bento_avg_ping_title">Avg Ping</string>
+    <string name="bento_stability_sub">%1$s%% avg stability</string>
+    <string name="bento_ready_sub">Tap Start to probe</string>
 </resources>

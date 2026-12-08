@@ -57,6 +57,7 @@ import com.example.features.radar.RadarUiState
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
+import com.example.shared.PredictiveBackScaleContainer
 import com.example.ui.theme.LocalRadarColors
 import java.util.Locale
 
@@ -72,13 +73,19 @@ fun SettingsScreen(
   onSaveCustomOrigin: (Double, Double) -> Unit,
   onRefreshSdrList: () -> Unit,
   onClearCache: () -> Unit,
+  onBack: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
   val prefs = uiState.preferences
 
-  CyberBackground(modifier = modifier) {
+  PredictiveBackScaleContainer(
+    enabled = true,
+    onBack = onBack,
+    modifier = modifier
+  ) {
+  CyberBackground {
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -467,6 +474,7 @@ fun SettingsScreen(
 
       Spacer(modifier = Modifier.height(24.dp))
     }
+  }
   }
 }
 

@@ -92,6 +92,7 @@ class HomeScreenRobolectricTest {
     )
   )
 
+  @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
   @Test
   fun `home screen renders Valve SDR POPs in English LTR and switches at runtime to Persian RTL`() {
     var activeLanguage by mutableStateOf(AppLanguage.EN)

@@ -71,9 +71,17 @@ import com.example.shared.PingStatusChip
 import com.example.ui.theme.LocalRadarColors
 import com.example.ui.theme.numericDisplayFont
 import com.example.ui.theme.pingMsColor
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.runtime.LaunchedEffect
+import com.example.features.home.sharedModifier
+import com.example.shared.PredictiveBackScaleContainer
+import com.example.shared.rememberRadarHaptics
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun ServerDetailScreen(
   popWithPing: SdrPopWithPing,
@@ -84,12 +92,15 @@ fun ServerDetailScreen(
   onRetest: () -> Unit,
   onStartStressTest: () -> Unit,
   onStopStressTest: () -> Unit,
-  onShowCopiedToast: (String) -> Unit
+  onShowCopiedToast: (String) -> Unit,
+  sharedTransitionScope: SharedTransitionScope? = null,
+  animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
   val clipboardManager = LocalClipboardManager.current
   val haptics = LocalHapticFeedback.current
+  val radarHaptics = rememberRadarHaptics()
   val history by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
   val pop = popWithPing.pop
@@ -100,12 +111,41 @@ fun ServerDetailScreen(
 
   val activeStressForThisPop = if (stressState.popId == pop.id) stressState else StressTestUiState(popId = pop.id)
 
+  LaunchedEffect(activeStressForThisPop.isCompleted) {
+    if (activeStressForThisPop.isCompleted) {
+      radarHaptics.successPattern()
+    }
+  }
+
   DisposableEffect(pop.id) {
     onDispose {
       onStopStressTest()
     }
   }
 
+  val flagSharedMod = sharedModifier(
+    sharedTransitionScope,
+    animatedVisibilityScope,
+    key = "pop_flag_${pop.id}",
+    useBounds = false
+  )
+  val nameSharedMod = sharedModifier(
+    sharedTransitionScope,
+    animatedVisibilityScope,
+    key = "pop_name_${pop.id}",
+    useBounds = true
+  )
+  val pingSharedMod = sharedModifier(
+    sharedTransitionScope,
+    animatedVisibilityScope,
+    key = "pop_ping_${pop.id}",
+    useBounds = true
+  )
+
+  PredictiveBackScaleContainer(
+    enabled = true,
+    onBack = onBack
+  ) {
   CyberBackground {
     Column(
       modifier = Modifier
@@ -133,19 +173,21 @@ fun ServerDetailScreen(
           )
         }
         Spacer(modifier = Modifier.width(4.dp))
-        Text(text = pop.flag, fontSize = 26.sp)
+        Text(
+          text = pop.flag,
+          fontSize = 26.sp,
+          modifier = flagSharedMod
+        )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
           Text(
-            text = stringResource(
-              R.string.detail_valve_sdr_title,
-              pop.localizedName(localeInfo.isPersian)
-            ),
+            text = pop.localizedDisplayTitle(localeInfo.isPersian),
             style = MaterialTheme.typography.titleLarge,
-            color = colors.textPrimary
+            color = colors.textPrimary,
+            modifier = nameSharedMod
           )
           Text(
-            text = "${pop.localizedRegion(localeInfo.isPersian)} • ${pop.id.uppercase()}",
+            text = "Valve SDR • ${pop.id.uppercase()}",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textSecondary
           )
@@ -183,7 +225,8 @@ fun ServerDetailScreen(
                   pingMs = ping?.avgPingMs,
                   status = popWithPing.effectiveStatus,
                   usePersianDigits = usePersianDigits,
-                  fontSize = 46.sp
+                  fontSize = 46.sp,
+                  modifier = pingSharedMod
                 )
               }
               StabilityRingGauge(
@@ -356,6 +399,7 @@ fun ServerDetailScreen(
         }
       }
     }
+  }
   }
 }
 
