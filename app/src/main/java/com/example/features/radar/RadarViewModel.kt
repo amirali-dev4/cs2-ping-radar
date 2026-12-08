@@ -26,6 +26,7 @@ import com.example.core.model.UserPreferences
 import com.example.core.network.NetworkStatusHelper
 import com.example.core.network.ScanEvent
 import com.example.core.network.SmartServerAdvisor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -85,14 +87,13 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
   private var stressTestJob: Job? = null
   private var autoRefreshJob: Job? = null
 
-  private val filterAndScanFlow = combine(
+  private val filterFlow = combine(
     selectedContinentFlow,
     sortModeFlow,
     searchQueryFlow,
-    scanProgressFlow,
     probingIdsFlow
-  ) { continent, sortMode, query, progress, probingIds ->
-    FilterAndScanState(continent, sortMode, query, progress, probingIds)
+  ) { continent, sortMode, query, probingIds ->
+    FilterState(continent, sortMode, query, probingIds)
   }
 
   private val dataFlow = combine(
@@ -112,11 +113,28 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     history24h to snapshots
   }
 
-  val uiState: StateFlow<RadarUiState> = combine(
+  private val smartRecFlow: Flow<SmartRecommendation?> = combine(
     dataFlow,
-    filterAndScanFlow,
+    sdrRepo.observeAll24hHistoryEntities()
+  ) { data, history24h ->
+    val popsWithPing = data.pops.map { pop ->
+      SdrPopWithPing(
+        pop = pop,
+        pingResult = data.cachedPings[pop.id],
+        isProbing = false
+      )
+    }
+    SmartServerAdvisor.recommend(
+      allPops = popsWithPing,
+      history24h = history24h
+    )
+  }.flowOn(Dispatchers.Default)
+
+  private val baseUiStateFlow: Flow<RadarUiState> = combine(
+    dataFlow,
+    filterFlow,
     telemetryFlow
-  ) { data, filter, (history24h, snapshots) ->
+  ) { data, filter, (_, snapshots) ->
     val allWithPing = data.pops.map { pop ->
       SdrPopWithPing(
         pop = pop,
@@ -129,45 +147,56 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       (data.prefs.language == AppLanguage.SYSTEM &&
         java.util.Locale.getDefault().language.equals("fa", ignoreCase = true))
 
-    val filtered = allWithPing
-      .filter { item ->
-        val matchesContinent = filter.continent == Continent.ALL ||
-          item.pop.continent == filter.continent
-        val q = filter.query.trim()
-        val matchesQuery = q.isEmpty() ||
-          item.pop.id.contains(q, ignoreCase = true) ||
-          item.pop.name.contains(q, ignoreCase = true) ||
-          item.pop.region.contains(q, ignoreCase = true) ||
-          item.pop.nameFa.contains(q, ignoreCase = true) ||
-          item.pop.regionFa.contains(q, ignoreCase = true)
-        matchesContinent && matchesQuery
-      }
-      .let { list -> sortPops(list, filter.sortMode, isPersian) }
+    val sortedAll = sortPops(allWithPing, SortMode.LOWEST_PING, isPersian)
+    val q = filter.query.trim()
+    val filtered = if (filter.continent == Continent.ALL && q.isEmpty() && filter.sortMode == SortMode.LOWEST_PING) {
+      sortedAll
+    } else {
+      sortedAll
+        .filter { item ->
+          val matchesContinent = filter.continent == Continent.ALL ||
+            item.pop.continent == filter.continent
+          val matchesQuery = q.isEmpty() ||
+            item.pop.id.contains(q, ignoreCase = true) ||
+            item.pop.name.contains(q, ignoreCase = true) ||
+            item.pop.region.contains(q, ignoreCase = true) ||
+            item.pop.nameFa.contains(q, ignoreCase = true) ||
+            item.pop.regionFa.contains(q, ignoreCase = true)
+          matchesContinent && matchesQuery
+        }
+        .let { list ->
+          if (filter.sortMode == SortMode.LOWEST_PING) list else sortPops(list, filter.sortMode, isPersian)
+        }
+    }
 
-    val best = allWithPing
-      .filter { it.pingResult?.avgPingMs != null }
-      .minByOrNull { it.pingResult?.avgPingMs ?: Int.MAX_VALUE }
-
+    val best = sortedAll.firstOrNull { it.pingResult?.avgPingMs != null }
     val latestScan = allWithPing.mapNotNull { it.pingResult?.lastTestedAt }.maxOrNull()
-    val smartRec = SmartServerAdvisor.recommend(
-      allPops = allWithPing,
-      history24h = history24h
-    )
 
     RadarUiState(
       preferences = data.prefs,
-      allPops = sortPops(allWithPing, SortMode.LOWEST_PING, isPersian),
+      allPops = sortedAll,
       filteredPops = filtered,
       bestPop = best,
-      scanProgress = filter.progress,
+      scanProgress = ScanProgress(),
       isRefreshingSdrList = data.isRefreshingSdr,
       selectedContinent = filter.continent,
       sortMode = filter.sortMode,
       searchQuery = filter.query,
       lastScanTimeMillis = latestScan,
       isInitialLoading = data.isLoading,
-      smartRecommendation = smartRec,
+      smartRecommendation = null,
       routeSnapshots = snapshots
+    )
+  }.flowOn(Dispatchers.Default)
+
+  val uiState: StateFlow<RadarUiState> = combine(
+    baseUiStateFlow,
+    scanProgressFlow,
+    smartRecFlow
+  ) { base, progress, smartRec ->
+    base.copy(
+      scanProgress = progress,
+      smartRecommendation = smartRec
     )
   }.stateIn(
     scope = viewModelScope,
@@ -464,11 +493,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  private data class FilterAndScanState(
+  private data class FilterState(
     val continent: Continent,
     val sortMode: SortMode,
     val query: String,
-    val progress: ScanProgress,
     val probingIds: Set<String>
   )
 

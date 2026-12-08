@@ -24,7 +24,8 @@ object SmartServerAdvisor {
     nowMillis: Long = System.currentTimeMillis()
   ): SmartRecommendation? {
     if (allPops.isEmpty()) return null
-    val currentHour = hourOfDay(nowMillis)
+    val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val currentHour = cal.get(Calendar.HOUR_OF_DAY)
     val historyByPop = history24h.groupBy { it.popId }
 
     var bestRec: SmartRecommendation? = null
@@ -35,8 +36,9 @@ object SmartServerAdvisor {
       val popHistory = historyByPop[item.pop.id].orEmpty()
       val validHistory = popHistory.filter { it.pingMs != null }
 
-      val hourWindowSamples = popHistory.filter {
-        hourDistance(hourOfDay(it.timestampMillis), currentHour) <= 2
+      val hourWindowSamples = popHistory.filter { sample ->
+        cal.timeInMillis = sample.timestampMillis
+        hourDistance(cal.get(Calendar.HOUR_OF_DAY), currentHour) <= 2
       }
       val validWindowSamples = hourWindowSamples.filter { it.pingMs != null }
 

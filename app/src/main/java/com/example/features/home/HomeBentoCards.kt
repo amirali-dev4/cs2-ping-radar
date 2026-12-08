@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -329,17 +330,18 @@ fun BestPopHeroCard(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Column(modifier = Modifier.weight(1f)) {
+          val badgeBrush = remember(colors.accentCyan, colors.accentPurple) {
+            Brush.horizontalGradient(
+              listOf(
+                colors.accentCyan.copy(alpha = 0.22f),
+                colors.accentPurple.copy(alpha = 0.22f)
+              )
+            )
+          }
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(50))
-              .background(
-                Brush.horizontalGradient(
-                  listOf(
-                    colors.accentCyan.copy(alpha = 0.22f),
-                    colors.accentPurple.copy(alpha = 0.22f)
-                  )
-                )
-              )
+              .background(badgeBrush)
               .padding(horizontal = 10.dp, vertical = 4.dp)
           ) {
             Text(
@@ -612,6 +614,11 @@ fun SdrPopBentoTile(
 @Composable
 private fun LatencyBarTrack(barFraction: Float, statusColor: Color) {
   val colors = LocalRadarColors.current
+  val barBrush = remember(statusColor) {
+    Brush.horizontalGradient(
+      listOf(statusColor.copy(alpha = 0.7f), statusColor)
+    )
+  }
   Box(
     modifier = Modifier
       .fillMaxWidth()
@@ -624,11 +631,7 @@ private fun LatencyBarTrack(barFraction: Float, statusColor: Color) {
         .fillMaxWidth(barFraction)
         .fillMaxHeight()
         .clip(CircleShape)
-        .background(
-          Brush.horizontalGradient(
-            listOf(statusColor.copy(alpha = 0.7f), statusColor)
-          )
-        )
+        .background(barBrush)
     )
   }
 }

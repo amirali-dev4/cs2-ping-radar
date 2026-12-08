@@ -5,14 +5,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -318,29 +316,40 @@ fun HomeScreen(
         } else {
           val gridState = rememberLazyGridState()
           AttachScrollHaptics(gridState = gridState)
+          val revealedIds = remember { HashSet<String>() }
 
+          val usePersianDigits = uiState.preferences.usePersianDigits
           val scannedPops = remember(uiState.allPops) {
             uiState.allPops.mapNotNull { it.pingResult }
-          }
-          val reachablePings = remember(scannedPops) {
-            scannedPops.mapNotNull { it.avgPingMs }
           }
           val optimalCount = remember(scannedPops) {
             scannedPops.count { (it.avgPingMs ?: Int.MAX_VALUE) <= 60 }
           }
-          val avgPingText = if (reachablePings.isNotEmpty()) {
-            "${NumberFormatter.formatInt(reachablePings.average().toInt(), uiState.preferences.usePersianDigits)} ${stringResource(R.string.unit_ms)}"
-          } else {
-            stringResource(R.string.ping_untested)
+          val avgPingValue = remember(scannedPops) {
+            val reachable = scannedPops.mapNotNull { it.avgPingMs }
+            if (reachable.isNotEmpty()) reachable.average().toInt() else null
           }
-          val avgStability = if (scannedPops.isNotEmpty()) {
-            scannedPops.map { it.stabilityScore }.average().toInt()
-          } else {
-            null
+          val avgStability = remember(scannedPops) {
+            if (scannedPops.isNotEmpty()) {
+              scannedPops.map { it.stabilityScore }.average().toInt()
+            } else {
+              null
+            }
           }
-          val coverageValue = "${NumberFormatter.formatInt(scannedPops.size, uiState.preferences.usePersianDigits)}/${
-            NumberFormatter.formatInt(uiState.allPops.size, uiState.preferences.usePersianDigits)
-          }"
+          val unitMs = stringResource(R.string.unit_ms)
+          val untestedLabel = stringResource(R.string.ping_untested)
+          val avgPingText = remember(avgPingValue, usePersianDigits, unitMs, untestedLabel) {
+            if (avgPingValue != null) {
+              "${NumberFormatter.formatInt(avgPingValue, usePersianDigits)} $unitMs"
+            } else {
+              untestedLabel
+            }
+          }
+          val coverageValue = remember(scannedPops.size, uiState.allPops.size, usePersianDigits) {
+            "${NumberFormatter.formatInt(scannedPops.size, usePersianDigits)}/${
+              NumberFormatter.formatInt(uiState.allPops.size, usePersianDigits)
+            }"
+          }
 
           LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -361,7 +370,7 @@ fun HomeScreen(
               BestPopHeroCard(
                 bestPop = uiState.bestPop,
                 isPersian = localeInfo.isPersian,
-                usePersianDigits = uiState.preferences.usePersianDigits,
+                usePersianDigits = usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }
               )
             }
@@ -372,11 +381,11 @@ fun HomeScreen(
                 value = coverageValue,
                 subtitle = stringResource(
                   R.string.bento_optimal_sub,
-                  NumberFormatter.formatInt(optimalCount, uiState.preferences.usePersianDigits)
+                  NumberFormatter.formatInt(optimalCount, usePersianDigits)
                 ),
                 icon = Icons.Rounded.Radar,
                 accent = colors.accentCyan,
-                usePersianDigits = uiState.preferences.usePersianDigits,
+                usePersianDigits = usePersianDigits,
                 modifier = Modifier.testTag("bento_stat_coverage")
               )
             }
@@ -388,14 +397,14 @@ fun HomeScreen(
                 subtitle = if (avgStability != null) {
                   stringResource(
                     R.string.bento_stability_sub,
-                    NumberFormatter.formatInt(avgStability, uiState.preferences.usePersianDigits)
+                    NumberFormatter.formatInt(avgStability, usePersianDigits)
                   )
                 } else {
                   stringResource(R.string.bento_ready_sub)
                 },
                 icon = Icons.Rounded.Speed,
                 accent = colors.accentGreen,
-                usePersianDigits = uiState.preferences.usePersianDigits,
+                usePersianDigits = usePersianDigits,
                 modifier = Modifier.testTag("bento_stat_avg_ping")
               )
             }
@@ -405,7 +414,7 @@ fun HomeScreen(
                 SmartRecommendationCard(
                   recommendation = uiState.smartRecommendation,
                   isPersian = localeInfo.isPersian,
-                  usePersianDigits = uiState.preferences.usePersianDigits,
+                  usePersianDigits = usePersianDigits,
                   onClick = { onPopClick(uiState.smartRecommendation.pop.pop.id) }
                 )
               }
@@ -456,21 +465,23 @@ fun HomeScreen(
               ) { index, item ->
                 val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
                 StaggeredPopItem(
+                  itemId = item.pop.id,
                   index = index,
+                  revealedIds = revealedIds,
                   modifier = Modifier.animateItem(
-                    fadeInSpec = tween(durationMillis = 260),
+                    fadeInSpec = tween(durationMillis = 220),
                     placementSpec = spring(
                       dampingRatio = Spring.DampingRatioLowBouncy,
                       stiffness = Spring.StiffnessMediumLow
                     ),
-                    fadeOutSpec = tween(durationMillis = 180)
+                    fadeOutSpec = tween(durationMillis = 160)
                   )
                 ) {
                   if (isWideBento) {
                     SdrPopPingRow(
                       item = item,
                       isPersian = localeInfo.isPersian,
-                      usePersianDigits = uiState.preferences.usePersianDigits,
+                      usePersianDigits = usePersianDigits,
                       onClick = { onPopClick(item.pop.id) },
                       sharedTransitionScope = sharedTransitionScope,
                       animatedVisibilityScope = animatedVisibilityScope
@@ -479,7 +490,7 @@ fun HomeScreen(
                     SdrPopBentoTile(
                       item = item,
                       isPersian = localeInfo.isPersian,
-                      usePersianDigits = uiState.preferences.usePersianDigits,
+                      usePersianDigits = usePersianDigits,
                       onClick = { onPopClick(item.pop.id) },
                       sharedTransitionScope = sharedTransitionScope,
                       animatedVisibilityScope = animatedVisibilityScope
@@ -549,17 +560,27 @@ private fun StartPingActionButton(
     }
   }
 
-  val infiniteTransition = rememberInfiniteTransition(label = "fabLivingState")
-  val idleBreathScale by infiniteTransition.animateFloat(
-    initialValue = 1f,
-    targetValue = 1.055f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
-      repeatMode = RepeatMode.Reverse
-    ),
-    label = "idleBreath"
-  )
-  val spinnerRotation by infiniteTransition.animateFloat(
+  val idleBreathState = if (phase == ScanButtonPhase.IDLE) {
+    val idleTransition = rememberInfiniteTransition(label = "fabIdleBreath")
+    idleTransition.animateFloat(
+      initialValue = 1f,
+      targetValue = 1.055f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
+        repeatMode = RepeatMode.Reverse
+      ),
+      label = "idleBreath"
+    )
+  } else {
+    null
+  }
+
+  val scanningTransition = if (phase == ScanButtonPhase.SCANNING) {
+    rememberInfiniteTransition(label = "fabScanningState")
+  } else {
+    null
+  }
+  val spinnerRotationState = scanningTransition?.animateFloat(
     initialValue = 0f,
     targetValue = 360f,
     animationSpec = infiniteRepeatable(
@@ -568,7 +589,7 @@ private fun StartPingActionButton(
     ),
     label = "spinnerRotation"
   )
-  val gradientShift by infiniteTransition.animateFloat(
+  val gradientShiftState = scanningTransition?.animateFloat(
     initialValue = 0f,
     targetValue = 1f,
     animationSpec = infiniteRepeatable(
@@ -578,17 +599,13 @@ private fun StartPingActionButton(
     label = "scanGradientShift"
   )
 
-  val combinedScale = snapScale.value * if (phase == ScanButtonPhase.IDLE) idleBreathScale else 1f
-  val containerBrush = when (phase) {
-    ScanButtonPhase.IDLE -> Brush.horizontalGradient(
+  val idleBrush = remember(colors.accentCyan) {
+    Brush.horizontalGradient(
       listOf(colors.accentCyan, colors.accentCyan.copy(alpha = 0.88f))
     )
-    ScanButtonPhase.SCANNING -> {
-      val c1 = androidx.compose.ui.graphics.lerp(colors.accentCyan, colors.accentPurple, gradientShift)
-      val c2 = androidx.compose.ui.graphics.lerp(colors.accentPurple, colors.accentGreen, gradientShift)
-      Brush.horizontalGradient(listOf(c1, c2))
-    }
-    ScanButtonPhase.FINISHED -> Brush.horizontalGradient(
+  }
+  val finishedBrush = remember(colors.accentGreen, colors.accentCyan) {
+    Brush.horizontalGradient(
       listOf(colors.accentGreen, colors.accentCyan)
     )
   }
@@ -598,23 +615,37 @@ private fun StartPingActionButton(
     ScanButtonPhase.SCANNING -> colors.accentPurple
     ScanButtonPhase.FINISHED -> colors.accentGreen
   }
+  val auraAlpha = if (phase == ScanButtonPhase.SCANNING) 0.42f else 0.28f
 
   Box(
     modifier = modifier
       .graphicsLayer {
-        scaleX = combinedScale
-        scaleY = combinedScale
+        val breath = idleBreathState?.value ?: 1f
+        val s = snapScale.value * breath
+        scaleX = s
+        scaleY = s
       }
       .drawBehind {
         drawRoundRect(
-          color = auraColor.copy(alpha = if (phase == ScanButtonPhase.SCANNING) 0.42f else 0.28f),
+          color = auraColor.copy(alpha = auraAlpha),
           topLeft = Offset(-3.dp.toPx(), 2.dp.toPx()),
           size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
           cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
         )
       }
       .clip(RoundedCornerShape(50))
-      .background(containerBrush)
+      .drawBehind {
+        when (phase) {
+          ScanButtonPhase.IDLE -> drawRect(brush = idleBrush)
+          ScanButtonPhase.FINISHED -> drawRect(brush = finishedBrush)
+          ScanButtonPhase.SCANNING -> {
+            val t = gradientShiftState?.value ?: 0f
+            val c1 = androidx.compose.ui.graphics.lerp(colors.accentCyan, colors.accentPurple, t)
+            val c2 = androidx.compose.ui.graphics.lerp(colors.accentPurple, colors.accentGreen, t)
+            drawRect(brush = Brush.horizontalGradient(listOf(c1, c2)))
+          }
+        }
+      }
       .border(
         width = 1.dp,
         color = Color.White.copy(alpha = 0.26f),
@@ -625,12 +656,6 @@ private fun StartPingActionButton(
         indication = ripple(color = Color.White),
         role = Role.Button,
         onClick = onClick
-      )
-      .animateContentSize(
-        animationSpec = spring(
-          dampingRatio = Spring.DampingRatioLowBouncy,
-          stiffness = Spring.StiffnessMedium
-        )
       )
       .testTag("start_ping_test_fab")
   ) {
@@ -654,7 +679,7 @@ private fun StartPingActionButton(
             modifier = Modifier.size(20.dp)
           )
           ScanButtonPhase.SCANNING -> Canvas(modifier = Modifier.size(20.dp)) {
-            rotate(degrees = spinnerRotation) {
+            rotate(degrees = spinnerRotationState?.value ?: 0f) {
               drawArc(
                 color = contentTint.copy(alpha = 0.25f),
                 startAngle = 0f,
@@ -732,6 +757,7 @@ private fun PopBentoGridContent(
 ) {
   val gridState = rememberLazyGridState()
   AttachScrollHaptics(gridState = gridState)
+  val revealedIds = remember { HashSet<String>() }
 
   LazyVerticalGrid(
     columns = GridCells.Fixed(2),
@@ -764,14 +790,16 @@ private fun PopBentoGridContent(
       ) { index, item ->
         val isWideBento = index % 3 == 0 || (index == lastIdx && index % 3 == 1)
         StaggeredPopItem(
+          itemId = item.pop.id,
           index = index,
+          revealedIds = revealedIds,
           modifier = Modifier.animateItem(
-            fadeInSpec = tween(durationMillis = 260),
+            fadeInSpec = tween(durationMillis = 220),
             placementSpec = spring(
               dampingRatio = Spring.DampingRatioLowBouncy,
               stiffness = Spring.StiffnessMediumLow
             ),
-            fadeOutSpec = tween(durationMillis = 180)
+            fadeOutSpec = tween(durationMillis = 160)
           )
         ) {
           if (isWideBento) {
@@ -1026,26 +1054,36 @@ private fun SortAndRegionSection(
 
 @Composable
 private fun StaggeredPopItem(
+  itemId: String,
   index: Int,
+  revealedIds: MutableSet<String>,
   modifier: Modifier = Modifier,
   content: @Composable () -> Unit
 ) {
-  var visible by remember { mutableStateOf(index > 10) }
-  LaunchedEffect(Unit) {
-    if (!visible) {
-      delay((index.coerceAtMost(10) * 50L))
-      visible = true
-    }
+  val alreadyRevealed = remember(itemId) {
+    val skip = index > 10 || !revealedIds.add(itemId)
+    skip
   }
-  val progress by animateFloatAsState(
-    targetValue = if (visible) 1f else 0f,
-    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-    label = "staggerEntrance"
-  )
+  if (alreadyRevealed) {
+    Box(modifier = modifier) {
+      content()
+    }
+    return
+  }
+
+  val progress = remember(itemId) { Animatable(0f) }
+  LaunchedEffect(itemId) {
+    delay((index.coerceAtMost(10) * 45L))
+    progress.animateTo(
+      targetValue = 1f,
+      animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+    )
+  }
   Box(
     modifier = modifier.graphicsLayer {
-      alpha = progress
-      translationY = (1f - progress) * 28.dp.toPx()
+      val p = progress.value
+      alpha = p
+      translationY = (1f - p) * 24.dp.toPx()
     }
   ) {
     content()

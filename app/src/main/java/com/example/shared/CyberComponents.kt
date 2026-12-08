@@ -1,7 +1,6 @@
 package com.example.shared
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -17,7 +16,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,15 +44,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -114,17 +116,27 @@ fun CyberBackground(
     )
   }
 
+  val bgBrush = remember(colors.bgGradient) {
+    Brush.verticalGradient(colors.bgGradient)
+  }
+
   Box(
     modifier = modifier
       .fillMaxSize()
-      .background(Brush.verticalGradient(colors.bgGradient))
+      .background(bgBrush)
   ) {
-    LivingMeshGradientLayer(isDark = colors.isDark)
-    if (showRadarSweep) {
-      TacticalRadarSweepOverlay(isScanning = radarSweepActive)
-    }
-    if (showParticles) {
-      StarfieldParticlesOverlay(particles = particles)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {}
+    ) {
+      LivingMeshGradientLayer(isDark = colors.isDark)
+      if (showRadarSweep) {
+        TacticalRadarSweepOverlay(isScanning = radarSweepActive)
+      }
+      if (showParticles) {
+        StarfieldParticlesOverlay(particles = particles)
+      }
     }
     content()
   }
@@ -147,75 +159,82 @@ private fun TacticalRadarSweepOverlay(isScanning: Boolean) {
     label = "bgRadarAngle"
   )
 
-  Canvas(modifier = Modifier.fillMaxSize()) {
-    val center = Offset(size.width * 0.5f, size.height * 0.36f)
-    val maxRadius = size.maxDimension * 0.58f
-    val ringAlpha = if (isScanning) {
-      if (colors.isDark) 0.14f else 0.10f
-    } else {
-      if (colors.isDark) 0.08f else 0.06f
-    }
+  val cyanColor = colors.accentCyan
+  val purpleColor = colors.accentPurple
+  val isDark = colors.isDark
 
-    // Concentric tactical range rings
-    listOf(0.28f, 0.52f, 0.76f, 1.0f).forEachIndexed { idx, frac ->
-      drawCircle(
-        color = if (idx % 2 == 0) {
-          colors.accentCyan.copy(alpha = ringAlpha)
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .drawWithCache {
+        val center = Offset(size.width * 0.5f, size.height * 0.36f)
+        val maxRadius = size.maxDimension * 0.58f
+        val ringAlpha = if (isScanning) {
+          if (isDark) 0.14f else 0.10f
         } else {
-          colors.accentPurple.copy(alpha = ringAlpha * 0.85f)
-        },
-        radius = maxRadius * frac,
-        center = center,
-        style = Stroke(width = 1.dp.toPx())
-      )
-    }
+          if (isDark) 0.08f else 0.06f
+        }
+        val ringStroke = Stroke(width = 1.dp.toPx())
+        val ringColorEven = cyanColor.copy(alpha = ringAlpha)
+        val ringColorOdd = purpleColor.copy(alpha = ringAlpha * 0.85f)
+        val ringRadii = floatArrayOf(0.28f * maxRadius, 0.52f * maxRadius, 0.76f * maxRadius, maxRadius)
 
-    // Subtle rotating radar sweep cone + leading beam line
-    rotate(degrees = sweepAngle.value, pivot = center) {
-      val wedgePath = Path().apply {
-        moveTo(center.x, center.y)
-        lineTo(center.x + maxRadius, center.y)
-        arcTo(
-          rect = androidx.compose.ui.geometry.Rect(
-            center.x - maxRadius,
-            center.y - maxRadius,
-            center.x + maxRadius,
-            center.y + maxRadius
-          ),
-          startAngleDegrees = 0f,
-          sweepAngleDegrees = -42f,
-          forceMoveTo = false
-        )
-        close()
-      }
-      drawPath(
-        path = wedgePath,
-        brush = Brush.radialGradient(
+        val wedgePath = Path().apply {
+          moveTo(0f, 0f)
+          lineTo(maxRadius, 0f)
+          arcTo(
+            rect = Rect(-maxRadius, -maxRadius, maxRadius, maxRadius),
+            startAngleDegrees = 0f,
+            sweepAngleDegrees = -42f,
+            forceMoveTo = false
+          )
+          close()
+        }
+        val wedgeBrush = Brush.radialGradient(
           colors = listOf(
-            colors.accentCyan.copy(alpha = if (isScanning) 0.16f else 0.08f),
-            colors.accentPurple.copy(alpha = if (isScanning) 0.06f else 0.025f),
+            cyanColor.copy(alpha = if (isScanning) 0.16f else 0.08f),
+            purpleColor.copy(alpha = if (isScanning) 0.06f else 0.025f),
             Color.Transparent
           ),
-          center = center,
+          center = Offset.Zero,
           radius = maxRadius
         )
-      )
-      drawLine(
-        brush = Brush.linearGradient(
+        val beamBrush = Brush.linearGradient(
           colors = listOf(
-            colors.accentCyan.copy(alpha = if (isScanning) 0.42f else 0.22f),
+            cyanColor.copy(alpha = if (isScanning) 0.42f else 0.22f),
             Color.Transparent
           ),
-          start = center,
-          end = Offset(center.x + maxRadius, center.y)
-        ),
-        start = center,
-        end = Offset(center.x + maxRadius, center.y),
-        strokeWidth = 1.8.dp.toPx(),
-        cap = StrokeCap.Round
-      )
-    }
-  }
+          start = Offset.Zero,
+          end = Offset(maxRadius, 0f)
+        )
+        val beamStrokePx = 1.8.dp.toPx()
+
+        onDrawBehind {
+          for (idx in ringRadii.indices) {
+            drawCircle(
+              color = if (idx % 2 == 0) ringColorEven else ringColorOdd,
+              radius = ringRadii[idx],
+              center = center,
+              style = ringStroke
+            )
+          }
+
+          withTransform({
+            translate(left = center.x, top = center.y)
+            rotate(degrees = sweepAngle.value, pivot = Offset.Zero)
+          }) {
+            drawPath(path = wedgePath, brush = wedgeBrush)
+            drawLine(
+              brush = beamBrush,
+              start = Offset.Zero,
+              end = Offset(maxRadius, 0f),
+              strokeWidth = beamStrokePx,
+              cap = StrokeCap.Round
+            )
+          }
+        }
+      }
+  )
 }
 
 @Composable
@@ -242,72 +261,62 @@ private fun LivingMeshGradientLayer(isDark: Boolean) {
 
   val purpleCore = if (isDark) Color(0xFF4C0F8F) else Color(0xFFD9C2FF)
   val cyanCore = if (isDark) Color(0xFF005B73) else Color(0xFFB5ECFF)
-  val violetCore = if (isDark) Color(0xFF2B0A5E) else Color(0xFFE3D5FF)
   val tealCore = if (isDark) Color(0xFF033852) else Color(0xFFC5F7F0)
-  val blobAlpha = if (isDark) 0.42f else 0.55f
+  val blobAlpha = if (isDark) 0.44f else 0.55f
 
-  Canvas(modifier = Modifier.fillMaxSize()) {
-    val w = size.width
-    val h = size.height
-    val a = driftA.value
-    val b = driftB.value
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .drawWithCache {
+        val w = size.width
+        val h = size.height
+        val r1 = w * 0.78f
+        val r2 = w * 0.82f
+        val r3 = w * 0.75f
 
-    val p1 = Offset(
-      x = w * (0.22f + 0.14f * cos(a)),
-      y = h * (0.18f + 0.10f * sin(a * 0.8f))
-    )
-    drawCircle(
-      brush = Brush.radialGradient(
-        colors = listOf(purpleCore.copy(alpha = blobAlpha), Color.Transparent),
-        center = p1,
-        radius = w * 0.85f
-      ),
-      radius = w * 0.85f,
-      center = p1
-    )
+        val brush1 = Brush.radialGradient(
+          colors = listOf(purpleCore.copy(alpha = blobAlpha), Color.Transparent),
+          center = Offset.Zero,
+          radius = r1
+        )
+        val brush2 = Brush.radialGradient(
+          colors = listOf(cyanCore.copy(alpha = blobAlpha * 0.92f), Color.Transparent),
+          center = Offset.Zero,
+          radius = r2
+        )
+        val brush3 = Brush.radialGradient(
+          colors = listOf(tealCore.copy(alpha = blobAlpha * 0.88f), Color.Transparent),
+          center = Offset.Zero,
+          radius = r3
+        )
 
-    val p2 = Offset(
-      x = w * (0.80f - 0.16f * sin(b)),
-      y = h * (0.38f + 0.12f * cos(b * 0.9f))
-    )
-    drawCircle(
-      brush = Brush.radialGradient(
-        colors = listOf(cyanCore.copy(alpha = blobAlpha * 0.9f), Color.Transparent),
-        center = p2,
-        radius = w * 0.90f
-      ),
-      radius = w * 0.90f,
-      center = p2
-    )
+        onDrawBehind {
+          val a = driftA.value
+          val b = driftB.value
 
-    val p3 = Offset(
-      x = w * (0.35f + 0.18f * sin(a + 1.6f)),
-      y = h * (0.76f - 0.11f * cos(b))
-    )
-    drawCircle(
-      brush = Brush.radialGradient(
-        colors = listOf(tealCore.copy(alpha = blobAlpha * 0.85f), Color.Transparent),
-        center = p3,
-        radius = w * 0.82f
-      ),
-      radius = w * 0.82f,
-      center = p3
-    )
+          translate(
+            left = w * (0.24f + 0.14f * cos(a)),
+            top = h * (0.20f + 0.10f * sin(a * 0.8f))
+          ) {
+            drawCircle(brush = brush1, radius = r1, center = Offset.Zero)
+          }
 
-    val p4 = Offset(
-      x = w * (0.74f + 0.12f * cos(b + 2.2f)),
-      y = h * (0.88f + 0.08f * sin(a))
-    )
-    drawCircle(
-      brush = Brush.radialGradient(
-        colors = listOf(violetCore.copy(alpha = blobAlpha * 0.95f), Color.Transparent),
-        center = p4,
-        radius = w * 0.78f
-      ),
-      radius = w * 0.78f,
-      center = p4
-    )
-  }
+          translate(
+            left = w * (0.78f - 0.16f * sin(b)),
+            top = h * (0.44f + 0.12f * cos(b * 0.9f))
+          ) {
+            drawCircle(brush = brush2, radius = r2, center = Offset.Zero)
+          }
+
+          translate(
+            left = w * (0.45f + 0.16f * sin(a + 1.6f)),
+            top = h * (0.80f - 0.10f * cos(b))
+          ) {
+            drawCircle(brush = brush3, radius = r3, center = Offset.Zero)
+          }
+        }
+      }
+  )
 }
 
 @Composable
@@ -324,22 +333,34 @@ private fun StarfieldParticlesOverlay(particles: List<StarParticle>) {
     label = "particlePhase"
   )
 
-  Canvas(modifier = Modifier.fillMaxSize()) {
-    val phase = phaseState.value
-    val alphaBase = if (colors.isDark) 0.34f else 0.16f
-    particles.forEachIndexed { idx, p ->
-      val driftX = cos(phase * p.speedMultiplier + idx) * 14.dp.toPx()
-      val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * 18.dp.toPx()
-      val cx = (p.xFraction * size.width) + driftX
-      val cy = (p.yFraction * size.height) + driftY
-      val particleColor = if (p.isCyan) colors.accentCyan else colors.accentPurple
-      drawCircle(
-        color = particleColor.copy(alpha = alphaBase),
-        radius = p.radiusDp.dp.toPx(),
-        center = Offset(cx, cy)
-      )
-    }
-  }
+  val cyanTint = colors.accentCyan.copy(alpha = if (colors.isDark) 0.34f else 0.16f)
+  val purpleTint = colors.accentPurple.copy(alpha = if (colors.isDark) 0.34f else 0.16f)
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .drawWithCache {
+        val dxAmp = 14.dp.toPx()
+        val dyAmp = 18.dp.toPx()
+        val radiiPx = FloatArray(particles.size) { i -> particles[i].radiusDp.dp.toPx() }
+        val baseX = FloatArray(particles.size) { i -> particles[i].xFraction * size.width }
+        val baseY = FloatArray(particles.size) { i -> particles[i].yFraction * size.height }
+
+        onDrawBehind {
+          val phase = phaseState.value
+          for (idx in particles.indices) {
+            val p = particles[idx]
+            val driftX = cos(phase * p.speedMultiplier + idx) * dxAmp
+            val driftY = sin(phase * p.speedMultiplier + idx * 0.7f) * dyAmp
+            drawCircle(
+              color = if (p.isCyan) cyanTint else purpleTint,
+              radius = radiiPx[idx],
+              center = Offset(baseX[idx] + driftX, baseY[idx] + driftY)
+            )
+          }
+        }
+      }
+  )
 }
 
 /**
@@ -358,7 +379,7 @@ fun GlassCard(
 ) {
   val colors = LocalRadarColors.current
   val haptics = LocalHapticFeedback.current
-  val shape = RoundedCornerShape(cornerRadius)
+  val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
   val shimmerOffsetState = if (enableShimmer) {
     val shimmerTransition = rememberInfiniteTransition(label = "cardShimmer")
@@ -376,17 +397,20 @@ fun GlassCard(
   }
 
   val glowModifier = if (glowColor != null) {
-    Modifier.drawBehind {
+    Modifier.drawWithCache {
       val radiusPx = cornerRadius.toPx()
-      drawRoundRect(
-        color = glowColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
-        topLeft = Offset(-3.dp.toPx(), 2.dp.toPx()),
-        size = androidx.compose.ui.geometry.Size(
-          size.width + 6.dp.toPx(),
-          size.height + 6.dp.toPx()
-        ),
-        cornerRadius = CornerRadius(radiusPx + 4.dp.toPx(), radiusPx + 4.dp.toPx())
-      )
+      val glowTint = glowColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+      val glowOffset = Offset(-3.dp.toPx(), 2.dp.toPx())
+      val glowSize = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx())
+      val glowCorner = CornerRadius(radiusPx + 4.dp.toPx(), radiusPx + 4.dp.toPx())
+      onDrawBehind {
+        drawRoundRect(
+          color = glowTint,
+          topLeft = glowOffset,
+          size = glowSize,
+          cornerRadius = glowCorner
+        )
+      }
     }
   } else {
     Modifier
@@ -413,20 +437,25 @@ fun GlassCard(
   }
 
   val shimmerModifier = if (shimmerOffsetState != null) {
-    Modifier.drawWithContent {
-      drawContent()
-      val xStart = size.width * shimmerOffsetState.value
-      drawRect(
-        brush = Brush.linearGradient(
-          colors = listOf(
-            Color.Transparent,
-            colors.accentCyan.copy(alpha = if (colors.isDark) 0.14f else 0.22f),
-            Color.Transparent
-          ),
-          start = Offset(xStart - size.width * 0.35f, 0f),
-          end = Offset(xStart + size.width * 0.35f, size.height)
-        )
+    val shimmerTint = colors.accentCyan.copy(alpha = if (colors.isDark) 0.14f else 0.22f)
+    Modifier.drawWithCache {
+      val bandHalfW = size.width * 0.35f
+      val cachedBrush = Brush.linearGradient(
+        colors = listOf(Color.Transparent, shimmerTint, Color.Transparent),
+        start = Offset(-bandHalfW, 0f),
+        end = Offset(bandHalfW, size.height)
       )
+      onDrawWithContent {
+        drawContent()
+        val xShift = size.width * shimmerOffsetState.value
+        translate(left = xShift) {
+          drawRect(
+            brush = cachedBrush,
+            topLeft = Offset(-bandHalfW, 0f),
+            size = Size(bandHalfW * 2f, size.height)
+          )
+        }
+      }
     }
   } else {
     Modifier
@@ -434,14 +463,20 @@ fun GlassCard(
 
   val noiseBrush = rememberFrostedNoiseBrush(alpha = if (colors.isDark) 0.03f else 0.02f)
 
-  val specularBorderBrush = Brush.linearGradient(
-    colors = listOf(
-      Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.7f),
-      colors.glassBorderStart,
-      colors.glassBorderEnd,
-      Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.35f)
+  val specularBorderBrush = remember(
+    colors.isDark,
+    colors.glassBorderStart,
+    colors.glassBorderEnd
+  ) {
+    Brush.linearGradient(
+      colors = listOf(
+        Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.7f),
+        colors.glassBorderStart,
+        colors.glassBorderEnd,
+        Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.35f)
+      )
     )
-  )
+  }
 
   Box(
     modifier = modifier
@@ -500,8 +535,8 @@ fun AnimatedPingDisplay(
       flashAlpha.snapTo(1f)
       popScale.snapTo(1f)
       popScale.animateTo(
-        targetValue = 1.22f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
+        targetValue = 1.20f,
+        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing)
       )
       popScale.animateTo(
         targetValue = 1f,
@@ -510,26 +545,16 @@ fun AnimatedPingDisplay(
           stiffness = Spring.StiffnessMediumLow
         )
       )
+      flashAlpha.animateTo(
+        targetValue = 0f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+      )
     } else if (pingMs == null) {
       lastCommittedPing = null
     }
   }
 
-  LaunchedEffect(pingMs) {
-    if (pingMs != null && flashAlpha.value > 0f) {
-      flashAlpha.animateTo(
-        targetValue = 0f,
-        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
-      )
-    }
-  }
-
-  val flashHighlight = lerp(
-    animatedBaseColor,
-    if (colors.isDark) Color.White else baseStatusColor,
-    flashAlpha.value * 0.55f
-  )
-  val displayFont = numericDisplayFont(usePersianDigits)
+  val displayFont = remember(usePersianDigits) { numericDisplayFont(usePersianDigits) }
 
   val text = when {
     status == PingStatus.PROBING -> "…"
@@ -540,16 +565,11 @@ fun AnimatedPingDisplay(
 
   Row(
     modifier = modifier
-      .animateContentSize(
-        animationSpec = spring(
-          dampingRatio = Spring.DampingRatioLowBouncy,
-          stiffness = Spring.StiffnessMedium
-        )
-      )
       .drawBehind {
-        if (flashAlpha.value > 0.02f) {
+        val fa = flashAlpha.value
+        if (fa > 0.02f) {
           drawCircle(
-            color = baseStatusColor.copy(alpha = flashAlpha.value * 0.34f),
+            color = baseStatusColor.copy(alpha = fa * 0.36f),
             radius = size.maxDimension * 0.72f
           )
         }
@@ -563,7 +583,7 @@ fun AnimatedPingDisplay(
   ) {
     Text(
       text = text,
-      color = flashHighlight,
+      color = animatedBaseColor,
       fontFamily = displayFont,
       fontWeight = FontWeight.Bold,
       fontSize = fontSize
@@ -572,7 +592,7 @@ fun AnimatedPingDisplay(
       Spacer(modifier = Modifier.width(3.dp))
       Text(
         text = stringResource(R.string.unit_ms),
-        color = flashHighlight.copy(alpha = 0.85f),
+        color = animatedBaseColor.copy(alpha = 0.85f),
         style = MaterialTheme.typography.labelSmall,
         modifier = Modifier.padding(bottom = 3.dp)
       )
@@ -648,6 +668,7 @@ fun rememberSkeletonShimmerBrush(accent: Color? = null): Brush {
 fun GlassSkeletonRow(modifier: Modifier = Modifier) {
   val colors = LocalRadarColors.current
   val shimmer = rememberSkeletonShimmerBrush()
+  val purpleShimmer = rememberSkeletonShimmerBrush(colors.accentPurple)
 
   GlassCard(modifier = modifier.fillMaxWidth(), cornerRadius = 20.dp) {
     Row(
@@ -677,7 +698,7 @@ fun GlassSkeletonRow(modifier: Modifier = Modifier) {
             .fillMaxWidth(0.8f)
             .height(8.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(rememberSkeletonShimmerBrush(colors.accentPurple))
+            .background(purpleShimmer)
         )
       }
       Spacer(modifier = Modifier.width(12.dp))
