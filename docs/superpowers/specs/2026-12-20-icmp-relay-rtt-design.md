@@ -95,6 +95,12 @@ References:
 - Android `StructPollfd` (API 21+): https://developer.android.com/reference/android/system/StructPollfd
 - Android `Network.bindSocket(FileDescriptor)` (API 23+): https://developer.android.com/reference/android/net/Network#bindSocket(java.io.FileDescriptor)
 
+### D. Scan-mode architecture — one transport, two policies (selected)
+
+- **A. One exhaustive scan for every screen — rejected.** It would make the primary POP comparison wait on every Relay IP and would make a deep diagnostic operation the default user experience.
+- **B. Two independent ICMP implementations — rejected.** It would duplicate socket lifecycle, packet validation, network binding, error handling, and RTT semantics, allowing the two screens to disagree or regress independently.
+- **C. One shared ICMP transport with separate scan policies — selected.** Quick POP Scan chooses one explicitly disclosed Relay sample per POP; Full Relay Scan checks every distinct eligible Relay IP and computes the detailed summary. Both reuse the same target validation, packet parser, network snapshot, socket lifecycle, and result semantics. This provides a fast default experience without sacrificing a separate exhaustive diagnostic mode.
+
 ## 6. Proposed architecture
 
 Keep the existing Valve SDR provider, scalar `PingEngine`, current Radar pipeline, and current measurement history intact. Add a separate ICMP measurement subsystem with two scan policies over one transport:
