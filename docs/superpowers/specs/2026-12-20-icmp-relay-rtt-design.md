@@ -235,7 +235,7 @@ Each unique IP produces a `RelayIcmpResult` containing at least:
 - canonical `relayIp` and all associated POP IDs;
 - scan ID and measurement timestamp;
 - per-attempt sequence, nonce correlation outcome, sent/completed state, and optional RTT;
-- status: `RESPONDED` (at least one valid Echo Reply), `NO_ECHO_REPLY` (all three attempts completed without a valid Echo Reply), `INVALID_TARGET`, `NETWORK_UNAVAILABLE`, `SOCKET_UNAVAILABLE`, `SOCKET_ERROR`, `NETWORK_CHANGED`, `DEADLINE_EXCEEDED` (started but incomplete), `SKIPPED_DEADLINE` (never started), or `CANCELLED`;
+- status: `RESPONDED` (at least one valid Echo Reply), `NO_ECHO_REPLY` (all attempts configured for the current scan policy completed without a valid Echo Reply), `INVALID_TARGET`, `NETWORK_UNAVAILABLE`, `SOCKET_UNAVAILABLE`, `SOCKET_ERROR`, `NETWORK_CHANGED`, `DEADLINE_EXCEEDED` (started but incomplete), `SKIPPED_DEADLINE` (never started), or `CANCELLED`;
 - attempts sent, attempts completed, valid Echo Replies received, and timeout/error counts;
 - individual RTT samples and min/average/max RTT when at least one valid reply exists;
 - per-IP jitter under the rule below.
@@ -246,7 +246,7 @@ Only a matching Echo Reply yields an RTT sample. A timeout, an ICMP error, or an
 
 ### 6.4 POP summary
 
-For each POP, calculate:
+For each POP in **Full Relay Scan**, calculate:
 
 - **Per-IP average:** arithmetic mean of that IP's valid RTT samples.
 - **Summary-eligible IP:** the target's full three-attempt cycle completed and at least 2 of its 3 Echo attempts received valid replies. A 1/3 IP remains visible in per-IP details and counts as a responding IP, but is not eligible for the POP median.
@@ -270,8 +270,9 @@ After the transport spike passes:
 - Reuse the repository's existing shared measurement vocabulary rather than creating duplicate type/source/provenance enums: add `MeasurementType.ICMP_RELAY_RTT`, `MeasurementSource.ANDROID_ICMP`, and a provenance value identifying a validated live ICMP Echo Reply. The per-IP Room entity remains separate to preserve target cardinality; POP summaries carry the shared measurement type/source/provenance.
 - Add a dedicated Relay result status enum for states such as `NETWORK_CHANGED`, `DEADLINE_EXCEEDED`, `SKIPPED_DEADLINE`, and `CANCELLED`; do not overload the current `MeasurementState` to represent scan orchestration states.
 - Keep the existing per-POP Valve SDR history and legacy A2S history separate. ICMP data must never be silently converted into `DIRECT_POP_RTT`, `RELAYED_DATACENTER_RTT`, or `GAME_SERVER_RTT`.
-- On the POP detail screen, show every associated Relay IP, its port as metadata, RTT stats, attempts/replies, and status.
-- On the world map/home summary, show the per-POP median, reply coverage, probe-completion coverage, and the number of summary-eligible IPs, with an explicit ICMP label.
+- On the separate Full Relay screen and POP detail, show every associated Relay IP, its port as metadata, RTT stats, attempts/replies, and status.
+- On the primary Quick POP surface, show the one-shot quick RTT, chosen Relay IP, and explicit quick/single-sample label; do not show a median or claim Full coverage.
+- On the Full Relay view, show the per-POP median, reply coverage, probe-completion coverage, and the number of summary-eligible IPs, with an explicit ICMP label.
 - Keep the raw per-IP result available so an aggregate never hides a failed, partial, skipped, or unusually slow Relay.
 - Quick POP and Full Relay scans are both manual-only in version 1 and must not be triggered by the existing automatic refresh timer.
 - The Quick screen and Full Relay screen remain separate user experiences. Full Relay detail must not clutter or delay the primary Quick POP list.
@@ -328,8 +329,10 @@ Only after real-device measurements are validated, allow the Advisor to rank POP
 - File descriptor operations have a single worker owner and close exactly once in that owner's `finally`; no other thread closes a descriptor during poll/send/receive.
 - Socket denial is visible and never hidden by a different protocol. No new manifest permission is added.
 - No Echo Reply is not displayed as 0 ms or as proof that the Relay is offline.
+- Quick results are one-attempt samples and expose no jitter, packet loss, stability score, or statistical POP median.
+- `NO_ECHO_REPLY` is emitted only after all attempts configured for that scan mode completed without a valid reply.
 - Per-IP min/average/max remain null without valid replies; jitter requires at least one adjacent pair of successful attempts and does not bridge failed attempts.
-- POP median includes only fully completed three-attempt IP probes with at least 2/3 replies; every eligible IP has equal weight.
+- Full Relay POP median includes only fully completed three-attempt IP probes with at least 2/3 replies; every eligible IP has equal weight.
 - Reply coverage and probe-completion coverage both use the full distinct metadata-IP denominator; deadline-skipped targets are not silently removed from coverage.
 - Shared IPs are probed once globally and included once per associated POP.
 - A global 30-second scan deadline is enforced; deadline-exceeded, skipped-deadline, user-cancelled, and network-changed states remain distinct.
