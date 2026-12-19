@@ -56,6 +56,8 @@ import com.example.core.model.AppThemeMode
 import com.example.core.util.NumberFormatter
 import com.example.features.compare.RouteCompareScreen
 import com.example.features.detail.ServerDetailScreen
+import com.example.features.diagnostics.icmp.IcmpDiagnosticsScreen
+import com.example.features.diagnostics.icmp.IcmpDiagnosticsViewModel
 import com.example.features.home.HomeScreen
 import com.example.features.map.WorldMapScreen
 import com.example.features.radar.RadarToast
@@ -88,6 +90,7 @@ object RadarRoutes {
   const val MAP = "map"
   const val SETTINGS = "settings"
   const val COMPARE = "compare"
+  const val ICMP_DIAGNOSTICS = "icmp_diagnostics"
   const val DETAIL_PATTERN = "detail/{popId}"
   fun detail(popId: String) = "detail/$popId"
 }
@@ -461,6 +464,22 @@ fun CS2PingRadarApp(
                     onSaveCustomOrigin = viewModel::setCustomOrigin,
                     onRefreshSdrList = { viewModel.refreshSdrList(showToast = true) },
                     onClearCache = viewModel::clearHistoryAndCache,
+                    onOpenIcmpDiagnostics = {
+                      navController.navigate(RadarRoutes.ICMP_DIAGNOSTICS)
+                    },
+                    onBack = { navController.popBackStack() }
+                  )
+                }
+
+                composable(RadarRoutes.ICMP_DIAGNOSTICS) {
+                  val diagViewModel: IcmpDiagnosticsViewModel = viewModel(
+                    factory = remember(localizedContext) {
+                      IcmpDiagnosticsViewModel.factory(localizedContext)
+                    }
+                  )
+                  IcmpDiagnosticsScreen(
+                    pops = remember(uiState.allPops) { uiState.allPops.map { it.pop } },
+                    viewModel = diagViewModel,
                     onBack = { navController.popBackStack() }
                   )
                 }

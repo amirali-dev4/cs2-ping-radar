@@ -256,4 +256,60 @@
 
     <!-- AI Route Optimizer Badge -->
     <string name="ai_optimizer_badge">AI Route Optimizer • Smart Pick</string>
+
+    <!-- Stage 0 ICMP Diagnostics (Experimental) -->
+    <string name="settings_section_diagnostics">Diagnostics (Experimental)</string>
+    <string name="settings_icmp_diag_title">ICMP Transport Proof (Stage 0)</string>
+    <string name="settings_icmp_diag_desc">Isolated diagnostic test for Android datagram ping sockets. Does not affect Radar or ping history.</string>
+    <string name="settings_icmp_diag_open">Open ICMP Diagnostics</string>
+
+    <string name="icmp_diag_title">ICMP Transport Diagnostics</string>
+    <string name="icmp_diag_badge">STAGE 0 • EXPERIMENTAL</string>
+    <string name="icmp_diag_warning">Experimental transport test only (SOCK_DGRAM/IPPROTO_ICMP). Results are NOT official Valve SDR RTT or actual in-match CS2 ping, and are never saved to Radar history.</string>
+    <string name="icmp_diag_run">Run Diagnostic</string>
+    <string name="icmp_diag_stop">Stop</string>
+    <string name="icmp_diag_copy_report">Copy Diagnostic Report</string>
+    <string name="icmp_diag_report_copied">Privacy-safe diagnostic report copied to clipboard</string>
+    <string name="icmp_diag_state_idle">Idle</string>
+    <string name="icmp_diag_state_running">Running…</string>
+    <string name="icmp_diag_state_completed">Completed</string>
+    <string name="icmp_diag_state_failed">Failed</string>
+    <string name="icmp_diag_state_cancelled">Cancelled</string>
+
+    <string name="icmp_diag_network_title">Captured Network Snapshot</string>
+    <string name="icmp_diag_network_none">No active default network captured</string>
+    <string name="icmp_diag_network_transports">Transports: %1$s</string>
+    <string name="icmp_diag_cap_internet">INTERNET: %1$s</string>
+    <string name="icmp_diag_cap_validated">VALIDATED: %1$s</string>
+    <string name="icmp_diag_cap_vpn">VPN Active: %1$s</string>
+    <string name="icmp_diag_cap_yes">Yes</string>
+    <string name="icmp_diag_cap_no">No</string>
+    <string name="icmp_diag_unvalidated_note">Unvalidated network state (testable; disclosed for diagnostics).</string>
+    <string name="icmp_diag_vpn_note">Active VPN is kept as the selected route (NOT_VPN is not required).</string>
+    <string name="icmp_diag_network_changed_banner">Default network changed during the run. Unfinished targets were stopped as NETWORK_CHANGED.</string>
+
+    <string name="icmp_diag_phase_loopback">Loopback (127.0.0.1)</string>
+    <string name="icmp_diag_phase_external">External Control (1.1.1.1)</string>
+    <string name="icmp_diag_phase_valve_relay">Valve Relay Metadata Target</string>
+    <string name="icmp_diag_phase_target">Target: %1$s</string>
+    <string name="icmp_diag_phase_no_target">Target: None available</string>
+    <string name="icmp_diag_phase_stats">Replies: %1$s/%2$s • Timeouts: %3$s • Errors: %4$s</string>
+    <string name="icmp_diag_phase_rtt">Min %1$s • Avg %2$s • Median %3$s • Max %4$s • Adj Jitter %5$s</string>
+    <string name="icmp_diag_phase_failure">Failure: %1$s (errno %2$s %3$s)</string>
+    <string name="icmp_diag_attempts_title">Attempts (%1$s)</string>
+    <string name="icmp_diag_no_reply_note">No ICMP reply does NOT prove the target is offline.</string>
+    <string name="icmp_diag_empty_hint">Tap Run Diagnostic to test Loopback, External Control (1.1.1.1), and one cached Valve Relay IPv4.</string>
+    <string name="icmp_diag_scan_id">Scan ID: %1$s</string>
+
+    <string name="icmp_status_pending">Pending</string>
+    <string name="icmp_status_running">Running</string>
+    <string name="icmp_status_responded">Responded</string>
+    <string name="icmp_status_no_echo_reply">No ICMP Reply</string>
+    <string name="icmp_status_skipped_no_internet">Skipped (No Internet)</string>
+    <string name="icmp_status_no_eligible_target">No Eligible Target</string>
+    <string name="icmp_status_invalid_target">Invalid Target</string>
+    <string name="icmp_status_socket_unavailable">Socket Unavailable</string>
+    <string name="icmp_status_socket_error">Socket Error</string>
+    <string name="icmp_status_network_changed">Network Changed</string>
+    <string name="icmp_status_cancelled">Cancelled</string>
 </resources>

@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +75,7 @@ fun SettingsScreen(
   onSaveCustomOrigin: (Double, Double) -> Unit,
   onRefreshSdrList: () -> Unit,
   onClearCache: () -> Unit,
+  onOpenIcmpDiagnostics: () -> Unit = {},
   onBack: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
@@ -495,6 +497,59 @@ fun SettingsScreen(
             Text(
               text = stringResource(R.string.settings_clear_cache),
               color = colors.accentOrange
+            )
+          }
+        }
+      }
+
+      // Section 5: Experimental Stage 0 Diagnostics
+      SettingsSectionTitle(stringResource(R.string.settings_section_diagnostics))
+      GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Science,
+              contentDescription = null,
+              tint = colors.accentOrange,
+              modifier = Modifier.size(20.dp)
+            )
+            Text(
+              text = stringResource(R.string.settings_icmp_diag_title),
+              style = MaterialTheme.typography.titleMedium,
+              color = colors.textPrimary,
+              fontWeight = FontWeight.SemiBold
+            )
+          }
+          Text(
+            text = stringResource(R.string.settings_icmp_diag_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+          )
+          OutlinedButton(
+            onClick = onOpenIcmpDiagnostics,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("settings_open_icmp_diagnostics_button"),
+            shape = RoundedCornerShape(14.dp)
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Science,
+              contentDescription = null,
+              tint = colors.accentCyan,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = stringResource(R.string.settings_icmp_diag_open),
+              color = colors.accentCyan,
+              fontWeight = FontWeight.SemiBold
             )
           }
         }

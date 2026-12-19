@@ -256,4 +256,60 @@
 
     <!-- AI Route Optimizer Badge -->
     <string name="ai_optimizer_badge">بهینه‌ساز هوشمند مسیر • Smart Pick</string>
+
+    <!-- Stage 0 ICMP Diagnostics (Experimental) -->
+    <string name="settings_section_diagnostics">عیب‌یابی (آزمایشی)</string>
+    <string name="settings_icmp_diag_title">تست اثبات انتقال ICMP (مرحله ۰)</string>
+    <string name="settings_icmp_diag_desc">تست ایزوله برای سوکت پینگ دیتاگرم اندروید. هیچ اثری روی رادار یا تاریخچه پینگ ندارد.</string>
+    <string name="settings_icmp_diag_open">باز کردن عیب‌یابی ICMP</string>
+
+    <string name="icmp_diag_title">عیب‌یابی انتقال ICMP</string>
+    <string name="icmp_diag_badge">مرحله ۰ • آزمایشی</string>
+    <string name="icmp_diag_warning">فقط تست آزمایشی لایه انتقال (SOCK_DGRAM/IPPROTO_ICMP). نتایج به معنی RTT رسمی Valve SDR یا پینگ واقعی داخل بازی CS2 نیستند و در تاریخچه رادار ذخیره نمی‌شوند.</string>
+    <string name="icmp_diag_run">اجرای عیب‌یابی</string>
+    <string name="icmp_diag_stop">توقف</string>
+    <string name="icmp_diag_copy_report">کپی گزارش عیب‌یابی</string>
+    <string name="icmp_diag_report_copied">گزارش عیب‌یابی بدون اطلاعات شخصی در حافظه کپی شد</string>
+    <string name="icmp_diag_state_idle">آماده</string>
+    <string name="icmp_diag_state_running">در حال اجرا…</string>
+    <string name="icmp_diag_state_completed">تکمیل شد</string>
+    <string name="icmp_diag_state_failed">ناموفق</string>
+    <string name="icmp_diag_state_cancelled">لغو شد</string>
+
+    <string name="icmp_diag_network_title">وضعیت شبکه ثبت‌شده</string>
+    <string name="icmp_diag_network_none">شبکه پیش‌فرض فعالی ثبت نشده است</string>
+    <string name="icmp_diag_network_transports">نوع اتصال: %1$s</string>
+    <string name="icmp_diag_cap_internet">INTERNET: %1$s</string>
+    <string name="icmp_diag_cap_validated">VALIDATED: %1$s</string>
+    <string name="icmp_diag_cap_vpn">VPN فعال: %1$s</string>
+    <string name="icmp_diag_cap_yes">بله</string>
+    <string name="icmp_diag_cap_no">خیر</string>
+    <string name="icmp_diag_unvalidated_note">شبکه هنوز اعتبارسنجی نشده (قابل تست؛ برای عیب‌یابی اعلام شده است).</string>
+    <string name="icmp_diag_vpn_note">VPN فعال به‌عنوان مسیر انتخابی کاربر حفظ می‌شود (نیازی به NOT_VPN نیست).</string>
+    <string name="icmp_diag_network_changed_banner">شبکه پیش‌فرض حین اجرا تغییر کرد. مراحل ناتمام با وضعیت NETWORK_CHANGED متوقف شدند.</string>
+
+    <string name="icmp_diag_phase_loopback">لوپ‌بک (127.0.0.1)</string>
+    <string name="icmp_diag_phase_external">کنترل خارجی (1.1.1.1)</string>
+    <string name="icmp_diag_phase_valve_relay">هدف رله Valve SDR</string>
+    <string name="icmp_diag_phase_target">هدف: %1$s</string>
+    <string name="icmp_diag_phase_no_target">هدف: مورد معتبری موجود نیست</string>
+    <string name="icmp_diag_phase_stats">پاسخ: %1$s/%2$s • تایم‌اوت: %3$s • خطا: %4$s</string>
+    <string name="icmp_diag_phase_rtt">کمینه %1$s • میانگین %2$s • میانه %3$s • بیشینه %4$s • جیتر مجاور %5$s</string>
+    <string name="icmp_diag_phase_failure">خطا: %1$s (errno %2$s %3$s)</string>
+    <string name="icmp_diag_attempts_title">تلاش‌ها (%1$s)</string>
+    <string name="icmp_diag_no_reply_note">عدم پاسخ ICMP به معنی آفلاین بودن هدف نیست.</string>
+    <string name="icmp_diag_empty_hint">برای تست لوپ‌بک، کنترل خارجی (1.1.1.1) و یک رله IPv4 ذخیره‌شده Valve، روی اجرای عیب‌یابی بزنید.</string>
+    <string name="icmp_diag_scan_id">شناسه اسکن: %1$s</string>
+
+    <string name="icmp_status_pending">در انتظار</string>
+    <string name="icmp_status_running">در حال اجرا</string>
+    <string name="icmp_status_responded">پاسخ داد</string>
+    <string name="icmp_status_no_echo_reply">بدون پاسخ ICMP</string>
+    <string name="icmp_status_skipped_no_internet">رد شد (بدون اینترنت)</string>
+    <string name="icmp_status_no_eligible_target">هدف واجد شرایط نیست</string>
+    <string name="icmp_status_invalid_target">هدف نامعتبر</string>
+    <string name="icmp_status_socket_unavailable">سوکت در دسترس نیست</string>
+    <string name="icmp_status_socket_error">خطای سوکت</string>
+    <string name="icmp_status_network_changed">تغییر شبکه</string>
+    <string name="icmp_status_cancelled">لغو شد</string>
 </resources>
