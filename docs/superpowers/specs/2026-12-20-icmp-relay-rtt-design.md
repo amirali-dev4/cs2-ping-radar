@@ -6,7 +6,12 @@
 
 ## 1. Intent
 
-Measure the real ICMP Echo round-trip time from the Android device's active network to every distinct IPv4 Relay IP currently supplied by Valve's CS2 Steam Datagram Relay (SDR) configuration. Show the result per IP and provide a carefully labelled per-POP summary.
+Provide two user-triggered ICMP measurement experiences using the IPv4 Relay endpoints supplied by Valve's CS2 Steam Datagram Relay (SDR) configuration:
+
+- **Quick POP Scan:** a fast, bounded view that probes a deliberately limited Relay selection per POP and returns an indicative, single-sample Relay RTT for quickly comparing POPs.
+- **Full Relay Scan:** a deeper diagnostic scan that probes every distinct eligible Relay IPv4 address, retains per-IP attempt details, and calculates carefully labelled per-POP summaries.
+
+Both modes use one shared, validated Android ICMP Echo transport and result semantics. They differ in target-selection and scan-budget policies. Full Relay Scan never blocks Quick POP Scan or runs automatically.
 
 The metric means **Android client → specific Valve Relay IP ICMP RTT**. It is not the actual CS2 in-match latency, not a Steamworks SDR estimate, and not proof that CS2 will route a match through that exact relay.
 
@@ -24,14 +29,16 @@ A multi-Relay scan must not be forced into the current one-value-per-POP interfa
 
 ## 3. Goals
 
-1. Send actual ICMP Echo Requests from the Android app to every distinct valid IPv4 Relay IP in the current Valve metadata.
-2. Measure RTT only after receiving a matching ICMP Echo Reply from the target IP.
-3. Display and retain each target IP's own result, attempts, replies, and RTT statistics.
-4. Avoid duplicate probes when the same IP appears in multiple relay records or POPs.
-5. Produce a per-POP summary using only valid ICMP results, with explicit coverage (responsive IPs / unique IPs).
-6. Bind probes to the Android `Network` selected at the beginning of a scan; do not globally rebind the process.
-7. Keep this measurement type separate from official Valve SDR readings and legacy A2S data.
-8. Bound concurrency, timeouts, resource lifetime, and cancellation.
+1. Provide separate, clearly named **Quick POP Scan** and **Full Relay Scan** experiences.
+2. Use one shared Android ICMP Echo transport, target catalog, packet validation, and per-IP result model for both modes.
+3. In Full Relay Scan, send actual ICMP Echo Requests to every distinct valid IPv4 Relay IP in the current Valve metadata.
+4. In Quick POP Scan, probe a deliberately limited, deterministic Relay selection per POP; clearly label the result as a quick Relay sample, not a full POP median.
+5. Measure RTT only after receiving a matching ICMP Echo Reply from the target IP.
+6. Preserve per-IP attempt/reply/RTT details for Full Relay Scan and expose explicit target/coverage information in both modes.
+7. Avoid duplicate probes when the same IP appears in multiple relay records or POPs.
+8. Bind probes to the Android `Network` selected at the beginning of a scan; do not globally rebind the process.
+9. Keep ICMP Relay RTT separate from official Valve SDR readings and legacy A2S data.
+10. Bound concurrency, timeouts, resource lifetime, and cancellation independently for each scan policy.
 
 ## 4. Non-goals
 
@@ -90,36 +97,78 @@ References:
 
 ## 6. Proposed architecture
 
-Keep the existing Valve SDR provider and scalar `PingEngine` intact. Add a separate, multi-target ICMP path:
+Keep the existing Valve SDR provider, scalar `PingEngine`, current Radar pipeline, and current measurement history intact. Add a separate ICMP measurement subsystem with two scan policies over one transport:
 
 ```
 Valve SDR metadata
       |
       v
 RelayTargetCatalog
-  - validate IPv4
+  - validate numeric IPv4
   - deduplicate by IP (not IP:port)
   - preserve POP/Relay associations
       |
-      v
-RelayIcmpScanEngine
-  - capture active Android Network once
-  - bounded parallel workers
-  - cancellation and scan deadline
-      |
-      v
-AndroidIcmpEchoClient
-  - SOCK_DGRAM / IPPROTO_ICMP
-  - validate Echo Reply
-  - monotonic RTT
-      |
-      v
-Per-IP RelayIcmpResult
-      |
-      +----> POP summary (median of per-IP average RTTs + coverage)
-      |
-      +----> per-Relay-IP detail UI and history
+      +-----------------------------+
+      |                             |
+      v                             v
+QuickPopScanPolicy            FullRelayScanPolicy
+  - limited targets/POP         - all distinct valid IPs
+  - quick deadline              - 3 attempts/IP
+  - one-shot result             - 30s scan deadline
+      |                             |
+      +--------------+--------------+
+                     v
+             RelayIcmpScanEngine
+              - captured Network
+              - bounded concurrency
+              - cancellation/deadline
+                     |
+                     v
+            AndroidIcmpEchoClient
+              - SOCK_DGRAM/IPPROTO_ICMP
+              - validated Echo Reply
+              - monotonic RTT
+                     |
+                     v
+              Per-IP ICMP results
+                     |
+          +----------+-----------+
+          |                      |
+          v                      v
+   Quick POP display      Full Relay detail +
+   single-sample RTT      qualified POP median,
+                          coverage, and attempts
 ```
+
+Do not route these results through `PingEngine` or `SdrRepository.scanPops()`. The existing Valve provider and scalar pipeline remain independent. Both ICMP modes are user-triggered, single-flight, and use the same low-level transport; a Quick scan must not start or wait for a Full scan.
+
+### 6.0 Scan modes
+
+#### Quick POP Scan
+
+- This is the fast comparison surface, intended to return an indicative result for each POP without testing every Relay IP.
+- Select one eligible Relay IPv4 target per POP. Prefer the most recently responsive IP from a prior Full Relay Scan when such a result exists; otherwise use a deterministic eligible Relay from the current metadata. The exact deterministic fallback ordering must be implemented and unit-tested; it must not depend on map/UI order.
+- A selected IP shared by multiple POPs is probed once globally and the result is associated with each selected POP.
+- Use one Echo attempt per selected IP in the initial Quick policy. Do not derive jitter, packet loss, stability, or a POP median from this one-shot sample.
+- Display the actual selected Relay IP and label the value **Quick ICMP Relay RTT** (or equivalent). Show that only one Relay was tested for that POP; do not imply that all Relay IPs were tested or that the sample is Valve's official POP ping or actual in-match CS2 ping.
+- Rank POPs only by their valid quick samples. A no-reply result remains “No ICMP reply”; it does not mean that the POP or game server is offline.
+- If a cached Quick result is shown before a refresh, display its age and stale/current state. A fresh Quick scan replaces it; cached data must never be presented as a newly measured result.
+- Quick scan is manual user-triggered only in version 1. Its target count, concurrency, per-target timeout, and scan-wide deadline are separate from Full Relay Scan and must be tuned after Stage 0 transport proof and inspection of the current Relay catalogue. Do not reuse the Full scan's 30-second budget by default.
+
+#### Full Relay Scan
+
+- This is a separate, explicitly opened diagnostic section for users who want per-Relay detail.
+- Probe every distinct eligible IPv4 address in the current Valve metadata, deduplicating by canonical IP globally while preserving all POP associations.
+- Use the existing full-scan defaults: 3 Echo attempts per IP, 1,000 ms per attempt, 250 ms spacing, at most 4 concurrent target IPs, and a 30-second scan-wide deadline.
+- Retain each IP's individual attempts, replies, RTT statistics, jitter, status, and POP associations.
+- Produce the qualified per-POP median and coverage rules defined below; explicitly disclose targets skipped or stopped by the deadline.
+- Full Relay Scan is manual user-triggered only and is never started by automatic refresh or background work.
+
+#### Shared scan behavior
+
+- The two policies share `RelayTargetCatalog`, `RelayIcmpScanEngine`, `AndroidIcmpEchoClient`, ICMP packet validation, and the per-IP result vocabulary.
+- Only one ICMP scan of either mode may run at a time; starting one mode while the other is active is rejected or requires an explicit stop first. The modes must never overlap and compete for the same socket resources or network capacity.
+- Scan mode and attempt policy are recorded with every result so Quick samples cannot be mistaken for Full-scan results or included in the Full POP median.
 
 ### 6.1 Target catalog
 
@@ -224,7 +273,8 @@ After the transport spike passes:
 - On the POP detail screen, show every associated Relay IP, its port as metadata, RTT stats, attempts/replies, and status.
 - On the world map/home summary, show the per-POP median, reply coverage, probe-completion coverage, and the number of summary-eligible IPs, with an explicit ICMP label.
 - Keep the raw per-IP result available so an aggregate never hides a failed, partial, skipped, or unusually slow Relay.
-- Full all-Relay scans remain manual-only and must not be triggered by the existing automatic refresh timer.
+- Quick POP and Full Relay scans are both manual-only in version 1 and must not be triggered by the existing automatic refresh timer.
+- The Quick screen and Full Relay screen remain separate user experiences. Full Relay detail must not clutter or delay the primary Quick POP list.
 
 ## 7. Implementation stages and gates
 
@@ -252,13 +302,13 @@ Stage 0 must not include Internet-dependent tests in GitHub Actions. CI should t
 
 **Gate:** do not integrate the provider into the production Radar until the app can open the ping socket on the target device, validate actual Echo Reply packets, pass the numeric RTT comparison above, bind correctly across the tested network types, and demonstrate bounded cancellation/cleanup.
 
-### Stage 1 — all-Relay scan
+### Stage 1 — shared ICMP engine and scan policies
 
-Implement target deduplication, bounded scanning of all distinct IPv4 Relay IPs, per-IP result models, and deterministic POP summaries. Keep the existing Valve provider untouched.
+Implement the validated transport, shared result/domain layer, and two independent policies: Quick POP Scan (one selected Relay target per POP, one Echo attempt, explicitly single-sample) and Full Relay Scan (all distinct eligible Relay IPs with three attempts and the existing 30-second deadline). Keep the existing Valve provider and `PingEngine` untouched. Tune Quick's target selection and time budget using Stage 0 evidence and the actual metadata catalogue.
 
-### Stage 2 — Room and UI integration
+### Stage 2 — Room and separate UI integration
 
-Persist per-IP results with a schema migration; display all Relay IPs in POP detail and median/coverage in map/home. Add explicit measurement provenance and stale/current status.
+Persist Quick and Full results without conflating their scan modes; add a non-destructive Room migration for per-IP Relay results. Keep Quick POP Scan on the primary POP comparison surface and expose Full Relay Scan as a separate detail/diagnostics section. Show all Relay IPs, attempt details, the qualified Full-scan POP median, coverage, and stale/current provenance. Quick one-shot samples must never be included in the Full-scan median or Advisor history.
 
 ### Stage 3 — Advisor integration
 
@@ -284,7 +334,11 @@ Only after real-device measurements are validated, allow the Advisor to rank POP
 - Shared IPs are probed once globally and included once per associated POP.
 - A global 30-second scan deadline is enforced; deadline-exceeded, skipped-deadline, user-cancelled, and network-changed states remain distinct.
 - VPN is not excluded by a `NOT_VPN` requirement; validation state is recorded, and default-network changes abort the scan with `NETWORK_CHANGED`.
-- Full Relay scans are manual-only and never run from the current auto-refresh timer or background periodic work.
+- Quick POP and Full Relay scans are both manual-only and never run from the current auto-refresh timer or background periodic work.
+- Quick POP probes at most one selected Relay IP per POP and records a one-shot sample; the UI does not claim jitter, loss, a statistical POP median, or full Relay coverage from it.
+- Full Relay probes all distinct eligible metadata IPs once per scan, with three attempts per IP under the 30-second global deadline.
+- Quick and Full use the same validated ICMP transport but distinct scan policies and separately labelled results; they cannot overlap.
+- A Quick result is never included in the Full Relay POP median, historical Full result set, or Advisor inputs.
 - Stage 0 produces a copyable diagnostic report without unnecessary personal/network identifiers.
 - On a stable Wi-Fi baseline with at least 10 samples, app median RTT satisfies `abs(appMedian - baselineMedian) <= max(10 ms, 20% of baselineMedian)` against an independent ICMP ping to the same IP on the same device and connection.
 - CI never relies on external ICMP availability.
@@ -294,6 +348,8 @@ Only after real-device measurements are validated, allow the Advisor to rank POP
 ## 9. Risks and explicit limitations
 
 1. Some Relay IPs may filter or rate-limit ICMP. The result then describes ICMP reachability only, not whether CS2 can use the Relay.
+2. Quick POP Scan uses only one selected Relay sample per POP. It is intentionally an indicative quick comparison, not a statistically robust POP median; the chosen IP and one-shot basis must remain visible.
+3. Some Android OEM/kernel builds may deny unprivileged ping sockets to ordinary app UIDs. Stage 0 is a hard feasibility gate.
 2. Some Android OEM/kernel builds may deny unprivileged ping sockets to ordinary app UIDs. Stage 0 is a hard feasibility gate.
 3. ICMP may be deprioritized differently from UDP game traffic; ICMP RTT is a network diagnostic signal, not a guarantee of game latency.
 4. A POP may expose multiple distinct Relay IPs, and one Relay IP may be shared by multiple POP metadata entries. Deduplication and coverage must remain visible.
@@ -317,6 +373,8 @@ The 2026-12-20 review items are reflected in this revision:
 9. **Stage 0 evidence:** numeric baseline tolerance and copyable diagnostic report are specified.
 10. **Existing type system:** extend shared measurement enums for ICMP; keep the per-IP Room model separate because the current `PingResult` is scalar per POP.
 
-## 11. Decision requested
+## 11. Implementation decision
 
-Approve or amend this revised design before implementation. The first implementation plan will cover **Stage 0 only**. Production integration will remain gated on successful real-device evidence.
+The product will expose both **Quick POP Scan** and a separate **Full Relay Scan**. They share the validated ICMP transport and per-IP measurement semantics, but have different target-selection and scheduling policies. Quick is a single-sample indicative comparison; Full is the exhaustive diagnostic mode with per-IP details and qualified POP aggregation.
+
+The first implementation plan covers **Stage 0 only**: an isolated transport diagnostic path. It must not integrate ICMP into the production Radar pipeline, add Room entities/migrations, change the Advisor, or implement either production scan UI. Stage 0 must pass its real-device gate before Stage 1 is planned.
