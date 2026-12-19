@@ -2,12 +2,15 @@ package com.example.core.network
 
 import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementResult
 import com.example.core.model.MeasurementSource
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
 import com.example.core.model.RelayNetworkAvailability
 import com.example.core.model.SdrPop
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -92,16 +95,21 @@ class UnavailableValveSdrNativeBridge(
 class ValveSdrMeasurementProvider(
   private val bridge: ValveSdrNativeBridge = UnavailableValveSdrNativeBridge(),
   private val maxPingAgeSeconds: Float = ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS,
-  private val clockMs: () -> Long = { System.currentTimeMillis() }
+  private val clockMs: () -> Long = { System.currentTimeMillis() },
+  private val sessionPrefix: String = UUID.randomUUID().toString().replace("-", "").take(12)
 ) : PopMeasurementProvider {
 
   private val initMutex = Mutex()
   private val refreshMutex = Mutex()
+  private val generationSequence = AtomicLong(0L)
 
   @Volatile private var initCalled: Boolean = false
   @Volatile private var isShutDown: Boolean = false
   @Volatile private var pingDataVerifiedFresh: Boolean = false
   @Volatile private var verifiedFreshAtMs: Long? = null
+  @Volatile private var refreshCompletedAtMs: Long? = null
+  @Volatile private var currentGenerationId: String? = null
+  @Volatile private var currentProvenance: MeasurementProvenance = MeasurementProvenance.UNKNOWN
   @Volatile private var verifiedMaxAgeMs: Long = (maxPingAgeSeconds * 1000f).toLong().coerceAtLeast(1L)
 
   override val capability: MeasurementCapability
@@ -240,7 +248,9 @@ class ValveSdrMeasurementProvider(
         val status = getRelayNetworkStatus()
         return@withLock when (status) {
           RelayNetworkAvailability.CURRENT -> {
-            markFresh(safeMaxAgeMs)
+            // CheckPingDataUpToDate() == true verifies existing cached data met maxAgeSeconds.
+            // It does NOT prove a new measurement occurred, so never mint a new generation ID.
+            markCacheVerifiedFresh(safeMaxAgeMs)
             MeasurementState.SUCCESS
           }
           RelayNetworkAvailability.FAILED -> {
@@ -286,7 +296,8 @@ class ValveSdrMeasurementProvider(
         val status = getRelayNetworkStatus()
         return when (status) {
           RelayNetworkAvailability.CURRENT -> {
-            markFresh(maxAgeMs)
+            // Observed an active refresh cycle transition from in-progress to completed.
+            markVerifiedRefreshCompleted(maxAgeMs)
             MeasurementState.SUCCESS
           }
           RelayNetworkAvailability.FAILED -> {
@@ -311,15 +322,41 @@ class ValveSdrMeasurementProvider(
     return MeasurementState.INITIALIZING
   }
 
-  private fun markFresh(maxAgeMs: Long) {
+  private fun markVerifiedRefreshCompleted(maxAgeMs: Long) {
+    val now = clockMs()
+    val nextId = "${sessionPrefix}-g${generationSequence.incrementAndGet()}"
     pingDataVerifiedFresh = true
-    verifiedFreshAtMs = clockMs()
+    verifiedFreshAtMs = now
+    refreshCompletedAtMs = now
+    currentGenerationId = nextId
+    currentProvenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION
+    verifiedMaxAgeMs = maxAgeMs
+  }
+
+  private fun markCacheVerifiedFresh(maxAgeMs: Long) {
+    val now = clockMs()
+    val prevCompletedAt = refreshCompletedAtMs
+    val prevGenerationStillWithinWindow = prevCompletedAt != null &&
+      currentGenerationId != null &&
+      (now - prevCompletedAt) in 0L..maxAgeMs
+    if (!prevGenerationStillWithinWindow) {
+      // Cannot establish whether cached data came from an earlier observed refresh or an unseen
+      // background refresh by Steam; clear generation metadata instead of fabricating one.
+      refreshCompletedAtMs = null
+      currentGenerationId = null
+    }
+    pingDataVerifiedFresh = true
+    verifiedFreshAtMs = now
+    currentProvenance = MeasurementProvenance.CACHE_FRESHNESS_VERIFIED
     verifiedMaxAgeMs = maxAgeMs
   }
 
   private fun markNotFresh() {
     pingDataVerifiedFresh = false
     verifiedFreshAtMs = null
+    refreshCompletedAtMs = null
+    currentGenerationId = null
+    currentProvenance = MeasurementProvenance.UNKNOWN
   }
 
   override suspend fun measureDirectPopRtt(
@@ -441,9 +478,10 @@ class ValveSdrMeasurementProvider(
     // Per-POP reads NEVER call CheckPingDataUpToDate().
     // Freshness must be verified once per scan via ensurePingDataFresh().
     val freshAt = verifiedFreshAtMs
-    val ageMs = if (freshAt != null) (clockMs() - freshAt).coerceAtLeast(0L) else Long.MAX_VALUE
-    if (!pingDataVerifiedFresh || freshAt == null || ageMs > verifiedMaxAgeMs) {
-      if (ageMs > verifiedMaxAgeMs) {
+    val readNow = clockMs()
+    val rawAgeMs = if (freshAt != null) readNow - freshAt else Long.MAX_VALUE
+    if (!pingDataVerifiedFresh || freshAt == null || rawAgeMs < 0L || rawAgeMs > verifiedMaxAgeMs) {
+      if (rawAgeMs > verifiedMaxAgeMs || rawAgeMs < 0L) {
         markNotFresh()
       }
       val stillInProgress = isMeasurementInProgress()
@@ -455,6 +493,11 @@ class ValveSdrMeasurementProvider(
         rttMs = null,
         confidence = MeasurementConfidence.NONE,
         timestampMillis = nowMillis,
+        readAtMs = readNow,
+        freshnessVerifiedAtMs = null,
+        refreshCompletedAtMs = null,
+        measurementGenerationId = null,
+        provenance = MeasurementProvenance.UNKNOWN,
         errorMessage = if (stillInProgress) {
           "Refreshing stale SDR ping data."
         } else {
@@ -462,6 +505,11 @@ class ValveSdrMeasurementProvider(
         }
       )
     }
+    val ageMs = rawAgeMs
+    val capturedFreshAt = freshAt
+    val capturedCompletedAt = refreshCompletedAtMs
+    val capturedGenerationId = currentGenerationId
+    val capturedProvenance = currentProvenance
 
     return try {
       currentCoroutineContext().ensureActive()
@@ -493,12 +541,20 @@ class ValveSdrMeasurementProvider(
           packetLossPercent = null,
           stabilityScore = null,
           sampleCount = null,
-          confidence = if (ageMs <= verifiedMaxAgeMs / 2L) {
-            MeasurementConfidence.MEDIUM
-          } else {
-            MeasurementConfidence.LOW
-          },
-          timestampMillis = nowMillis
+          confidence = PingEngine.computeConfidence(
+            type = type,
+            state = MeasurementState.SUCCESS,
+            sampleCount = null,
+            ageMillis = ageMs,
+            maxFreshAgeMillis = verifiedMaxAgeMs,
+            isLegacy = false
+          ),
+          timestampMillis = nowMillis,
+          readAtMs = readNow,
+          freshnessVerifiedAtMs = capturedFreshAt,
+          refreshCompletedAtMs = capturedCompletedAt,
+          measurementGenerationId = capturedGenerationId,
+          provenance = capturedProvenance
         )
         ValveSdrConstants.DecodedPing.Failed -> MeasurementResult(
           popId = normalizedPopId,

@@ -3,9 +3,11 @@ package com.example.core.network
 import com.example.core.data.local.PingHistoryEntity
 import com.example.core.model.ComparisonWinner
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
 import com.example.core.model.PopRouteDelta
+import com.example.core.model.RecommendationBasis
 import com.example.core.model.RecommendationOutcome
 import com.example.core.model.RouteComparisonSummary
 import com.example.core.model.RouteSnapshot
@@ -80,9 +82,12 @@ object SmartServerAdvisor {
       if (entity.isLegacy) return@filter false
       val type = parseMeasurementType(entity.measurementType)
       val state = parseMeasurementState(entity.measurementState)
+      val provenance = parseProvenance(entity.provenance)
       val ageMs = nowMillis - entity.timestampMillis
       type.isValidForRecommendations &&
         state == MeasurementState.SUCCESS &&
+        provenance == MeasurementProvenance.VERIFIED_REFRESH_GENERATION &&
+        !entity.measurementGenerationId.isNullOrBlank() &&
         entity.pingMs != null &&
         entity.pingMs >= 0 &&
         ageMs in 0L..safeHistoryMaxAgeMs
@@ -128,8 +133,11 @@ object SmartServerAdvisor {
 
     allPops.forEach { item ->
       val livePing = compatibleLiveByPop[item.pop.id]?.pingResult
+      // Deduplicate by verified measurementGenerationId so repeated reads of the same generation
+      // NEVER inflate observation count, sample count, or confidence.
       val popHistory = historyByPop[item.pop.id].orEmpty()
         .sortedByDescending { it.timestampMillis }
+        .distinctBy { it.measurementGenerationId }
 
       val hourWindowSamples = popHistory.filter { sample ->
         cal.timeInMillis = sample.timestampMillis
@@ -138,21 +146,36 @@ object SmartServerAdvisor {
 
       val usedHourWindow = hourWindowSamples.size >= minSamples
       val activeSamples = (if (usedHourWindow) hourWindowSamples else popHistory).take(8)
-      val historyMatchesLiveTimestamp = livePing != null && activeSamples.any {
-        abs(it.timestampMillis - livePing.lastTestedAt) < 1_000L
+      val liveGenId = livePing?.measurementGenerationId?.takeIf { it.isNotBlank() }
+      val historyMatchesLive = livePing != null && activeSamples.any { sample ->
+        (liveGenId != null && sample.measurementGenerationId == liveGenId) ||
+          abs(sample.timestampMillis - livePing.lastTestedAt) < 1_000L
       }
-      val totalObservationsForPop = activeSamples.size + if (livePing != null && !historyMatchesLiveTimestamp) 1 else 0
+      // Only a fresh live reading with verified provenance distinct from active history counts as
+      // an additional independent observation. Re-reading cached RTT or unknown provenance never
+      // inflates independent observation counts.
+      val countsAsAdditionalLive = livePing != null &&
+        !historyMatchesLive &&
+        livePing.provenance == MeasurementProvenance.VERIFIED_REFRESH_GENERATION &&
+        liveGenId != null
+      val totalObservationsForPop = activeSamples.size + if (countsAsAdditionalLive) 1 else 0
 
       if (totalObservationsForPop > maxSamplesObserved) {
         maxSamplesObserved = totalObservationsForPop
       }
 
-      if (totalObservationsForPop < minSamples) return@forEach
+      // Single fresh live reading allowed only when minSamples <= 1 (handled with conservative confidence).
+      val effectiveObservationCount = if (totalObservationsForPop == 0 && livePing != null) {
+        1
+      } else {
+        totalObservationsForPop
+      }
+      if (effectiveObservationCount < minSamples) return@forEach
 
       val basis = when {
-        livePing != null && activeSamples.isNotEmpty() -> com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY
-        livePing != null -> com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT
-        activeSamples.isNotEmpty() -> com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN
+        livePing != null && activeSamples.isNotEmpty() -> RecommendationBasis.LIVE_AND_HISTORY
+        livePing != null -> RecommendationBasis.LIVE_MEASUREMENT
+        activeSamples.isNotEmpty() -> RecommendationBasis.HISTORICAL_PATTERN
         else -> return@forEach
       }
 
@@ -206,22 +229,36 @@ object SmartServerAdvisor {
         (avgLoss?.let { it * 1.5 } ?: 0.0)
       val composite = expectedPingMs + penalty
 
-      // Historical-only estimates are capped at LOW confidence.
-      // Live + history with multi-sample backing may earn HIGH; fresh scalar live readings stay MEDIUM or LOW.
+      // Unified P0.2.4 confidence rules:
+      // - HISTORICAL_PATTERN is capped at LOW.
+      // - UNKNOWN live provenance is capped at LOW.
+      // - Scalar Valve getters (sampleCount == null) NEVER earn HIGH confidence.
+      // - HIGH requires >= 3 valid, fresh, independently observed samples with verified provenance.
       val confidence = when (basis) {
-        com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN -> MeasurementConfidence.LOW
-        com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT -> {
-          val sc = livePing?.sampleCount
-          when {
-            sc != null && sc >= 3 -> MeasurementConfidence.HIGH
-            sc != null && sc == 2 -> MeasurementConfidence.MEDIUM
-            livePing?.confidence == MeasurementConfidence.MEDIUM -> MeasurementConfidence.MEDIUM
-            else -> MeasurementConfidence.LOW
+        RecommendationBasis.HISTORICAL_PATTERN -> MeasurementConfidence.LOW
+        RecommendationBasis.LIVE_MEASUREMENT -> {
+          if (livePing?.provenance == MeasurementProvenance.UNKNOWN) {
+            MeasurementConfidence.LOW
+          } else {
+            PingEngine.computeConfidence(
+              type = livePing!!.measurementType,
+              state = livePing.measurementState,
+              sampleCount = livePing.sampleCount,
+              ageMillis = (nowMillis - livePing.lastTestedAt).coerceAtLeast(0L),
+              maxFreshAgeMillis = safeLiveMaxAgeMs,
+              isLegacy = livePing.isLegacy
+            )
           }
         }
-        com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY -> when {
-          totalObservationsForPop >= 3 && (livePing?.sampleCount ?: 0) >= 2 -> MeasurementConfidence.HIGH
-          totalObservationsForPop >= 2 -> MeasurementConfidence.MEDIUM
+        RecommendationBasis.LIVE_AND_HISTORY -> when {
+          livePing?.provenance == MeasurementProvenance.VERIFIED_REFRESH_GENERATION &&
+            (livePing.sampleCount ?: 0) >= 2 &&
+            effectiveObservationCount >= 3 -> MeasurementConfidence.HIGH
+          livePing?.provenance == MeasurementProvenance.UNKNOWN -> MeasurementConfidence.LOW
+          livePing?.sampleCount == null && livePing?.typeIsOfficialSdr() == true &&
+            (nowMillis - livePing.lastTestedAt) <= safeLiveMaxAgeMs / 2L -> MeasurementConfidence.MEDIUM
+          effectiveObservationCount >= 2 && livePing?.provenance == MeasurementProvenance.VERIFIED_REFRESH_GENERATION ->
+            MeasurementConfidence.MEDIUM
           else -> MeasurementConfidence.LOW
         }
       }
@@ -232,7 +269,7 @@ object SmartServerAdvisor {
           pop = item,
           expectedPingMs = expectedPingMs,
           hourlyStabilityScore = stability,
-          sampleCount = totalObservationsForPop,
+          sampleCount = effectiveObservationCount,
           targetHour = currentHour,
           usedHourWindow = usedHourWindow,
           deltaFrom24hMs = deltaFrom24h,
@@ -277,6 +314,12 @@ object SmartServerAdvisor {
 
   private fun parseMeasurementState(raw: String): MeasurementState =
     runCatching { MeasurementState.valueOf(raw) }.getOrDefault(MeasurementState.UNAVAILABLE)
+
+  private fun parseProvenance(raw: String): MeasurementProvenance =
+    runCatching { MeasurementProvenance.valueOf(raw) }.getOrDefault(MeasurementProvenance.UNKNOWN)
+
+  private fun com.example.core.model.PingResult.typeIsOfficialSdr(): Boolean =
+    measurementType.isOfficialSdr
 
   fun hourOfDay(timestampMillis: Long): Int {
     val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }

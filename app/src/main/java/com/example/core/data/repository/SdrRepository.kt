@@ -7,6 +7,7 @@ import com.example.core.data.local.RadarDao
 import com.example.core.data.local.RouteSnapshotEntity
 import com.example.core.data.local.SdrPopEntity
 import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
 import com.example.core.model.PingHistoryPoint
@@ -140,6 +141,11 @@ class SdrRepository(
 
   /**
    * Never pollutes Room cache or history with UNAVAILABLE or INITIALIZING placeholder results.
+   *
+   * History rows are appended ONLY for genuinely observed refresh generations
+   * ([MeasurementProvenance.VERIFIED_REFRESH_GENERATION] with a non-blank `measurementGenerationId`).
+   * Cache-only verifications (`CheckPingDataUpToDate() == true`) and unknown provenance update
+   * `cached_pings` metadata without creating duplicate or inflated history rows.
    */
   private suspend fun persistResultIfMeasured(result: PingResult) {
     if (result.measurementState == MeasurementState.UNAVAILABLE ||
@@ -148,8 +154,13 @@ class SdrRepository(
       return
     }
     dao.upsertCachedPing(CachedPingEntity.fromDomain(result))
-    if (result.measurementState == MeasurementState.SUCCESS && !result.isLegacy) {
-      dao.insertHistoryPoint(
+    val generationId = result.measurementGenerationId?.takeIf { it.isNotBlank() }
+    if (result.measurementState == MeasurementState.SUCCESS &&
+      !result.isLegacy &&
+      result.provenance == MeasurementProvenance.VERIFIED_REFRESH_GENERATION &&
+      generationId != null
+    ) {
+      val insertedRowId = dao.insertHistoryPoint(
         PingHistoryEntity(
           popId = result.popId,
           timestampMillis = result.lastTestedAt,
@@ -161,10 +172,17 @@ class SdrRepository(
           measurementState = result.measurementState.name,
           viaRelayPopId = result.viaRelayPopId,
           confidence = result.confidence.name,
-          isLegacy = result.isLegacy
+          isLegacy = result.isLegacy,
+          readAtMs = result.readAtMs,
+          freshnessVerifiedAtMs = result.freshnessVerifiedAtMs,
+          refreshCompletedAtMs = result.refreshCompletedAtMs,
+          measurementGenerationId = generationId,
+          provenance = result.provenance.name
         )
       )
-      dao.pruneHistoryOlderThan(System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS)
+      if (insertedRowId != -1L) {
+        dao.pruneHistoryOlderThan(System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS)
+      }
     }
   }
 

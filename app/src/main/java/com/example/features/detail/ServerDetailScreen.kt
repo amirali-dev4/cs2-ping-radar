@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
 import com.example.core.model.PingHistoryPoint
@@ -111,9 +112,9 @@ fun ServerDetailScreen(
 
   val pop = popWithPing.pop
   val ping = popWithPing.pingResult
-  val testedIp = ping?.testedIp?.takeIf { it.isNotBlank() } ?: pop.primaryRelay?.ip ?: "--"
-  val testedPort = ping?.testedPort?.takeIf { it > 0 } ?: pop.primaryRelay?.port ?: 27015
-  val relayEndpoint = "$testedIp:$testedPort"
+  val relayMetadataIp = ping?.relayMetadataIp?.takeIf { it.isNotBlank() } ?: pop.primaryRelay?.ip ?: "--"
+  val relayMetadataPort = ping?.relayMetadataPort?.takeIf { it > 0 } ?: pop.primaryRelay?.port ?: 27015
+  val relayEndpoint = "$relayMetadataIp:$relayMetadataPort"
 
   val activeStressForThisPop = if (stressState.popId == pop.id) stressState else StressTestUiState(popId = pop.id)
 
@@ -258,7 +259,9 @@ fun ServerDetailScreen(
               InfoMetricBox(
                 label = stringResource(R.string.detail_tested_relay),
                 value = relayEndpoint,
-                modifier = Modifier.weight(1.4f)
+                modifier = Modifier
+                  .weight(1.4f)
+                  .testTag("detail_relay_metadata_box")
               )
               InfoMetricBox(
                 label = stringResource(R.string.detail_pop_code),
@@ -266,6 +269,12 @@ fun ServerDetailScreen(
                 modifier = Modifier.weight(0.7f)
               )
             }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text = stringResource(R.string.detail_relay_metadata_note),
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.textSecondary
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -320,6 +329,25 @@ fun ServerDetailScreen(
                 label = stringResource(R.string.confidence_label),
                 value = confidenceLabel,
                 modifier = Modifier.weight(0.6f)
+              )
+            }
+
+            if (ping != null) {
+              Spacer(modifier = Modifier.height(10.dp))
+              val provenanceLabel = when (ping.provenance) {
+                MeasurementProvenance.VERIFIED_REFRESH_GENERATION ->
+                  stringResource(R.string.provenance_verified_refresh)
+                MeasurementProvenance.CACHE_FRESHNESS_VERIFIED ->
+                  stringResource(R.string.provenance_cache_verified)
+                MeasurementProvenance.UNKNOWN ->
+                  stringResource(R.string.provenance_unknown)
+              }
+              InfoMetricBox(
+                label = stringResource(R.string.provenance_label),
+                value = provenanceLabel,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("detail_provenance_box")
               )
             }
 

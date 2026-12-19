@@ -178,7 +178,15 @@ data class SdrPop(
 @Immutable
 data class PingResult(
   val popId: String,
+  /**
+   * Relay endpoint metadata IP from Valve `GetSDRConfig` (legacy field name retained for Room
+   * compatibility). `GetDirectPingToPOP()` measures by POP identifier, not this specific IP.
+   */
   val testedIp: String,
+  /**
+   * Relay endpoint metadata port from Valve `GetSDRConfig` (legacy field name retained for Room
+   * compatibility). `GetDirectPingToPOP()` measures by POP identifier, not this specific port.
+   */
   val testedPort: Int,
   val avgPingMs: Int?,
   val jitterMs: Int?,
@@ -193,8 +201,23 @@ data class PingResult(
   val sampleCount: Int? = null,
   val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
   val isLegacy: Boolean = false,
-  val errorMessage: String? = null
+  val errorMessage: String? = null,
+  /** When this application read the scalar RTT getter. */
+  val readAtMs: Long = lastTestedAt,
+  /** When freshness was verified via `CheckPingDataUpToDate()` or completed refresh. */
+  val freshnessVerifiedAtMs: Long? = null,
+  /** When a refresh cycle was reliably observed to complete, if established. */
+  val refreshCompletedAtMs: Long? = null,
+  /** Identifier for a genuinely observed refresh generation, or `null` if unverified/cache-only. */
+  val measurementGenerationId: String? = null,
+  val provenance: MeasurementProvenance = MeasurementProvenance.UNKNOWN
 ) {
+  val relayMetadataIp: String
+    get() = testedIp
+
+  val relayMetadataPort: Int
+    get() = testedPort
+
   val hasValidRtt: Boolean
     get() = !isLegacy &&
       measurementState == MeasurementState.SUCCESS &&
@@ -227,7 +250,12 @@ data class PingHistoryPoint(
   val measurementState: MeasurementState = MeasurementState.UNAVAILABLE,
   val viaRelayPopId: String? = null,
   val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
-  val isLegacy: Boolean = false
+  val isLegacy: Boolean = false,
+  val readAtMs: Long? = null,
+  val freshnessVerifiedAtMs: Long? = null,
+  val refreshCompletedAtMs: Long? = null,
+  val measurementGenerationId: String? = null,
+  val provenance: MeasurementProvenance = MeasurementProvenance.UNKNOWN
 )
 
 enum class OriginPreset(

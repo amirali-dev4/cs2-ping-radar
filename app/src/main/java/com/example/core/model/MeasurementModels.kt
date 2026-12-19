@@ -55,15 +55,35 @@ enum class MeasurementState {
 }
 
 /**
+ * Provenance distinguishing whether a measurement came from a genuinely observed refresh cycle,
+ * a cache freshness verification (`CheckPingDataUpToDate() == true`), or an unknown/legacy source.
+ *
+ * Only [VERIFIED_REFRESH_GENERATION] may count as an independent historical observation when
+ * paired with a non-null `measurementGenerationId`.
+ */
+enum class MeasurementProvenance {
+  /** A refresh cycle was genuinely observed to start and complete for this generation. */
+  VERIFIED_REFRESH_GENERATION,
+  /** `CheckPingDataUpToDate()` returned true; existing cached data met the requested age window. */
+  CACHE_FRESHNESS_VERIFIED,
+  /** Provenance could not be established (e.g., legacy row, migrated v5 row, or unavailable API). */
+  UNKNOWN;
+
+  val isCountableIndependentObservation: Boolean
+    get() = this == VERIFIED_REFRESH_GENERATION
+}
+
+/**
  * Data confidence level, intentionally separated from latency quality, stability, and origin.
  *
- * Official API origin alone MUST NOT be equated with [HIGH] statistical confidence:
- * - [HIGH]: Fresh measurement backed by >= 3 independently observed network samples.
- * - [MEDIUM]: Fresh scalar API reading from an official SDR getter (no independent sample count
- *   reported; `sampleCount == null`), or 2 fresh independent samples.
- * - [LOW]: Aged reading within the upper half of the freshness window, single independent sample
- *   (`sampleCount == 1`), or historical-only pattern estimate.
- * - [NONE]: Unavailable, initializing, failed, stale, or legacy/invalid measurement.
+ * Unified policy across code, comments, UI, and tests:
+ * - [HIGH]: Only when at least 3 valid, fresh, independently observed samples are genuinely available.
+ * - [MEDIUM]: A sufficiently fresh scalar official SDR estimate (`sampleCount == null`,
+ *   age <= half of `maxFreshAgeMillis`), or 2 valid fresh independent samples.
+ * - [LOW]: A valid reading within the freshness window with weaker evidence (`sampleCount == 1`,
+ *   aged scalar estimate in upper half of freshness window), or a historical-only estimate.
+ * - [NONE]: Unavailable, initializing, failed, stale/expired (`age > maxFreshAgeMillis`),
+ *   negative age, legacy, or unverifiable data where confidence cannot be justified.
  */
 enum class MeasurementConfidence {
   HIGH,
@@ -128,6 +148,15 @@ data class MeasurementResult(
   val sampleCount: Int? = null,
   val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
   val timestampMillis: Long,
+  /** When this application read the scalar RTT getter (never a fabricated Valve measurement timestamp). */
+  val readAtMs: Long = timestampMillis,
+  /** When the application verified that available data met the requested freshness window. */
+  val freshnessVerifiedAtMs: Long? = null,
+  /** When an actual refresh cycle was reliably observed to complete, or `null` if unknown/cache-only. */
+  val refreshCompletedAtMs: Long? = null,
+  /** Identifier for a genuinely observed refresh generation, or `null` if unverified/unknown. */
+  val measurementGenerationId: String? = null,
+  val provenance: MeasurementProvenance = MeasurementProvenance.UNKNOWN,
   val errorMessage: String? = null,
   val isLegacy: Boolean = false
 ) {

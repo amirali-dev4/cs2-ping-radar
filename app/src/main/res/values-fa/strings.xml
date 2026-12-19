@@ -81,6 +81,10 @@
     <string name="confidence_medium">متوسط</string>
     <string name="confidence_low">پایین</string>
     <string name="confidence_none">نامشخص</string>
+    <string name="provenance_label">منشأ داده</string>
+    <string name="provenance_verified_refresh">تازه‌سازی تاییدشده</string>
+    <string name="provenance_cache_verified">اعتبار کش تاییدشده (فقط سن داده)</string>
+    <string name="provenance_unknown">نامشخص</string>
     <string name="detail_heuristic_note">معیار داخلی برنامه (نه معیار رسمی والو)</string>
     <string name="detail_via_relay">رله میانی</string>
     <string name="detail_legacy_history_notice">شامل داده‌های قدیمی A2S است (از پیشنهاد هوشمند حذف شده‌اند).</string>
@@ -131,7 +135,8 @@
     <string name="detail_rtt_estimate_label">RTT تخمینی</string>
     <string name="detail_rtt_avg_label">میانگین RTT (%1$s نمونه)</string>
     <string name="detail_valve_sdr_title">Valve SDR - %1$s</string>
-    <string name="detail_tested_relay">رله تست‌شده (IP:Port)</string>
+    <string name="detail_tested_relay">فراداده نقطه پایانی رله</string>
+    <string name="detail_relay_metadata_note">فراداده از GetSDRConfig؛ تابع GetDirectPingToPOP() بر اساس شناسه POP می‌سنجد، نه این IP:Port خاص.</string>
     <string name="detail_pop_code">کد POP</string>
     <string name="detail_pop_region">POP / منطقه</string>
     <string name="detail_relay_count">تعداد رله‌ها</string>
@@ -199,7 +204,7 @@
     <string name="cd_clear_search">پاک کردن متن جستجو</string>
     <string name="cd_pop_row">گره %1$s، %2$s، پینگ %3$s</string>
     <string name="cd_map_pin">نشانگر نقشه برای %1$s</string>
-    <string name="cd_copy_ip">کپی آدرس IP و پورت رله</string>
+    <string name="cd_copy_ip">کپی IP و پورت فراداده رله</string>
     <string name="cd_retest_pop">تست مجدد پینگ گره</string>
     <string name="cd_compare_routes">مقایسه مسیرها و اپراتورها</string>
 

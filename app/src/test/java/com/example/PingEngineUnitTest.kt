@@ -6,6 +6,7 @@ import com.example.core.model.ComparisonWinner
 import com.example.core.model.Continent
 import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementResult
 import com.example.core.model.MeasurementSource
 import com.example.core.model.MeasurementState
@@ -337,6 +338,11 @@ class PingEngineUnitTest {
     assertNull(direct.stabilityScore)
     assertNull(direct.sampleCount)
     assertEquals(MeasurementConfidence.MEDIUM, direct.confidence)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, direct.provenance)
+    assertNull(direct.measurementGenerationId)
+    assertNull(direct.refreshCompletedAtMs)
+    assertEquals(nowMs, direct.freshnessVerifiedAtMs)
+    assertEquals(nowMs, direct.readAtMs)
 
     // Move into upper half of freshness window (200s out of 300s) -> confidence drops to LOW
     nowMs += 200_000L
@@ -350,9 +356,97 @@ class PingEngineUnitTest {
     assertNull(relayed.stabilityScore)
     assertNull(relayed.sampleCount)
     assertEquals(MeasurementConfidence.LOW, relayed.confidence)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, relayed.provenance)
+    assertNull(relayed.measurementGenerationId)
 
     // Per-POP reads must NEVER call CheckPingDataUpToDate() again.
     assertEquals(1, bridge.checkUpToDateCalls.get())
+  }
+
+  @Test
+  fun `ValveSdrMeasurementProvider distinguishes cache-hit verification from genuinely observed refresh generations`() = runTest {
+    var nowMs = 1_000_000L
+    var refreshRunning = false
+    var polls = 0
+    var upToDateResponse = true
+    val bridge = FakeValveSdrBridge(
+      directPings = mapOf("fra" to 44, "dxb" to 21),
+      onCheckUpToDate = {
+        if (!upToDateResponse) {
+          refreshRunning = true
+          polls = 0
+        }
+        upToDateResponse
+      },
+      onIsInProgress = {
+        if (!refreshRunning) {
+          false
+        } else {
+          polls++
+          if (polls >= 2) {
+            refreshRunning = false
+            false
+          } else {
+            true
+          }
+        }
+      }
+    )
+
+    val provider = ValveSdrMeasurementProvider(
+      bridge = bridge,
+      maxPingAgeSeconds = 300f,
+      clockMs = { nowMs },
+      sessionPrefix = "prov"
+    )
+
+    // 1. CheckPingDataUpToDate() == true with no prior observed refresh -> CACHE_FRESHNESS_VERIFIED, null generationId/completedAt.
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 20L))
+    val cacheRead1 = provider.measureDirectPopRtt("fra", nowMillis = nowMs)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, cacheRead1.provenance)
+    assertNull(cacheRead1.measurementGenerationId)
+    assertNull(cacheRead1.refreshCompletedAtMs)
+    assertEquals(nowMs, cacheRead1.freshnessVerifiedAtMs)
+
+    // 2. Repeated CheckPingDataUpToDate() == true still does NOT mint a generationId.
+    nowMs += 30_000L
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 20L))
+    val cacheRead2 = provider.measureDirectPopRtt("fra", nowMillis = nowMs)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, cacheRead2.provenance)
+    assertNull(cacheRead2.measurementGenerationId)
+    assertNull(cacheRead2.refreshCompletedAtMs)
+
+    // 3. Real refresh cycle (false -> inProgress true -> false with CURRENT) mints EXACTLY one generation ID shared across POP reads.
+    nowMs += 10_000L
+    upToDateResponse = false
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 20L))
+    val verifiedAt = nowMs
+    val gen1Fra = provider.measureDirectPopRtt("fra", nowMillis = nowMs)
+    nowMs += 2_000L
+    val gen1Dxb = provider.measureDirectPopRtt("dxb", nowMillis = nowMs)
+    assertEquals(MeasurementProvenance.VERIFIED_REFRESH_GENERATION, gen1Fra.provenance)
+    assertEquals("prov-g1", gen1Fra.measurementGenerationId)
+    assertEquals(verifiedAt, gen1Fra.refreshCompletedAtMs)
+    assertEquals("prov-g1", gen1Dxb.measurementGenerationId)
+    assertEquals(verifiedAt + 2_000L, gen1Dxb.readAtMs)
+
+    // 4. Subsequent cache-hit within window preserves previous generationId (never mints g2) and marks CACHE_FRESHNESS_VERIFIED.
+    nowMs += 60_000L
+    upToDateResponse = true
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 20L))
+    val cacheAfterRefresh = provider.measureDirectPopRtt("fra", nowMillis = nowMs)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, cacheAfterRefresh.provenance)
+    assertEquals("prov-g1", cacheAfterRefresh.measurementGenerationId)
+    assertEquals(verifiedAt, cacheAfterRefresh.refreshCompletedAtMs)
+    assertEquals(nowMs, cacheAfterRefresh.freshnessVerifiedAtMs)
+
+    // 5. Cache-hit AFTER previous generation expires (> 300s) clears generationId instead of attributing unseen Steam refresh to g1.
+    nowMs = verifiedAt + 301_000L
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 20L))
+    val cacheAfterExpiry = provider.measureDirectPopRtt("fra", nowMillis = nowMs)
+    assertEquals(MeasurementProvenance.CACHE_FRESHNESS_VERIFIED, cacheAfterExpiry.provenance)
+    assertNull(cacheAfterExpiry.measurementGenerationId)
+    assertNull(cacheAfterExpiry.refreshCompletedAtMs)
   }
 
   @Test
@@ -661,34 +755,80 @@ class PingEngineUnitTest {
   }
 
   @Test
-  fun `computeConfidence enforces sample-count and freshness semantics instead of equating official origin with HIGH`() {
+  fun `computeConfidence enforces exact P0_2_4 boundaries across age, sample count, legacy, and unavailable states`() {
+    val maxAge = 300_000L
+    val halfAge = maxAge / 2L
+
+    // Invalid, unavailable, non-SUCCESS, legacy, negative age, zero/negative sample count -> NONE
     assertEquals(
       MeasurementConfidence.NONE,
-      PingEngine.computeConfidence(MeasurementType.LEGACY_EXPERIMENTAL_A2S, MeasurementState.SUCCESS, 5, 0L)
+      PingEngine.computeConfidence(MeasurementType.LEGACY_EXPERIMENTAL_A2S, MeasurementState.SUCCESS, 5, 0L, maxAge)
     )
     assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.UNAVAILABLE, MeasurementState.SUCCESS, 5, 0L, maxAge)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.STALE, 5, 0L, maxAge)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 5, 0L, maxAge, isLegacy = true)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 3, -1L, maxAge)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 0, 10_000L, maxAge)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, -2, 10_000L, maxAge)
+    )
+
+    // Scalar official SDR (sampleCount == null): <= half -> MEDIUM, half+1..max -> LOW, max+1 -> NONE
+    assertEquals(
       MeasurementConfidence.MEDIUM,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, 10_000L, 300_000L)
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, halfAge, maxAge)
     )
     assertEquals(
       MeasurementConfidence.LOW,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, 200_000L, 300_000L)
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, halfAge + 1L, maxAge)
     )
     assertEquals(
       MeasurementConfidence.LOW,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 1, 10_000L, 300_000L)
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, maxAge, maxAge)
+    )
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, maxAge + 1L, maxAge)
+    )
+
+    // Non-official scalar (GAME_SERVER_RTT, sampleCount == null) -> LOW within window
+    assertEquals(
+      MeasurementConfidence.LOW,
+      PingEngine.computeConfidence(MeasurementType.GAME_SERVER_RTT, MeasurementState.SUCCESS, null, 1_000L, maxAge)
+    )
+
+    // Independent sample counts: 1 -> LOW, 2 -> MEDIUM, 3 -> HIGH; exactly maxAge stays valid; maxAge+1 -> NONE
+    assertEquals(
+      MeasurementConfidence.LOW,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 1, maxAge, maxAge)
     )
     assertEquals(
       MeasurementConfidence.MEDIUM,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 2, 10_000L, 300_000L)
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 2, maxAge, maxAge)
     )
     assertEquals(
       MeasurementConfidence.HIGH,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 3, 10_000L, 300_000L)
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 3, maxAge, maxAge)
     )
     assertEquals(
-      MeasurementConfidence.LOW,
-      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 5, 400_000L, 300_000L)
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 3, maxAge + 1L, maxAge)
     )
   }
 
@@ -824,8 +964,11 @@ class PingEngineUnitTest {
         measurementType = MeasurementType.DIRECT_POP_RTT,
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
         measurementState = MeasurementState.SUCCESS,
+        sampleCount = 3,
         confidence = MeasurementConfidence.HIGH,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "fra-g3",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION
       )
     )
     val dxb = SdrPopWithPing(
@@ -837,8 +980,11 @@ class PingEngineUnitTest {
         measurementType = MeasurementType.DIRECT_POP_RTT,
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
         measurementState = MeasurementState.SUCCESS,
+        sampleCount = 3,
         confidence = MeasurementConfidence.HIGH,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "dxb-g3",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION
       )
     )
 
@@ -849,7 +995,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.HIGH.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "fra-g2",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       ),
       PingHistoryEntity(
         popId = "fra", timestampMillis = now - 120_000L, pingMs = 76, jitterMs = 3, packetLossPercent = 0,
@@ -857,7 +1005,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.HIGH.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "fra-g1",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       ),
       PingHistoryEntity(
         popId = "dxb", timestampMillis = now - 60_000L, pingMs = 55, jitterMs = 26, packetLossPercent = 33,
@@ -865,7 +1015,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.HIGH.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "dxb-g2",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       ),
       PingHistoryEntity(
         popId = "dxb", timestampMillis = now - 120_000L, pingMs = 60, jitterMs = 24, packetLossPercent = 33,
@@ -873,7 +1025,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.HIGH.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "dxb-g1",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       )
     )
 
@@ -965,11 +1119,19 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         viaRelayPopId = "lhr",
-        confidence = MeasurementConfidence.HIGH.name,
-        isLegacy = false
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = "iad-g1",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       )
     )
-    val relOutcome = SmartServerAdvisor.recommendOutcome(listOf(relayedPop), relayedHistory, nowMillis = now)
+    val relPopWithProvenance = relayedPop.copy(
+      pingResult = relayedPop.pingResult!!.copy(
+        measurementGenerationId = "iad-g2",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION
+      )
+    )
+    val relOutcome = SmartServerAdvisor.recommendOutcome(listOf(relPopWithProvenance), relayedHistory, nowMillis = now)
     assertTrue(relOutcome is RecommendationOutcome.Available)
     val relRec = (relOutcome as RecommendationOutcome.Available).recommendation
     assertEquals(MeasurementType.RELAYED_DATACENTER_RTT, relRec.measurementType)
@@ -994,7 +1156,8 @@ class PingEngineUnitTest {
         measurementState = MeasurementState.SUCCESS,
         sampleCount = null,
         confidence = MeasurementConfidence.MEDIUM,
-        isLegacy = false
+        isLegacy = false,
+        provenance = MeasurementProvenance.CACHE_FRESHNESS_VERIFIED
       )
     )
 
@@ -1010,7 +1173,7 @@ class PingEngineUnitTest {
     assertEquals(60_000L, liveOnly.recommendation.liveAgeMs)
     assertEquals(MeasurementConfidence.MEDIUM, liveOnly.recommendation.confidence)
 
-    // 2. Historical-only (no live reading, 2 history observations within 24h) -> HISTORICAL_PATTERN, LOW confidence
+    // 2. Historical-only (no live reading, 2 verified distinct generations within 24h) -> HISTORICAL_PATTERN, LOW confidence
     val recentHistory = listOf(
       PingHistoryEntity(
         popId = "fra", timestampMillis = now - 2 * hourMs, pingMs = 58, jitterMs = null, packetLossPercent = null,
@@ -1018,7 +1181,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.MEDIUM.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "hist-g1",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       ),
       PingHistoryEntity(
         popId = "fra", timestampMillis = now - 1 * hourMs, pingMs = 62, jitterMs = null, packetLossPercent = null,
@@ -1026,7 +1191,9 @@ class PingEngineUnitTest {
         measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
         measurementState = MeasurementState.SUCCESS.name,
         confidence = MeasurementConfidence.MEDIUM.name,
-        isLegacy = false
+        isLegacy = false,
+        measurementGenerationId = "hist-g2",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
       )
     )
     val histOnly = SmartServerAdvisor.recommendOutcome(
@@ -1056,7 +1223,7 @@ class PingEngineUnitTest {
       ) is RecommendationOutcome.Unavailable
     )
 
-    // 4. Insufficient history (only 1 historical observation, no live) -> InsufficientData
+    // 4. Insufficient history (only 1 verified historical observation, no live) -> InsufficientData
     assertTrue(
       SmartServerAdvisor.recommendOutcome(
         allPops = listOf(unmeasuredFra),
@@ -1078,6 +1245,130 @@ class PingEngineUnitTest {
         nowMillis = now
       ) is RecommendationOutcome.IncompatibleData
     )
+  }
+
+  @Test
+  fun `SmartServerAdvisor never inflates counts or confidence from duplicate generations, cache reads, or unknown provenance`() {
+    val now = 1_700_000_000_000L
+    val unmeasuredFra = SdrPopWithPing(pop = samplePop("fra"), pingResult = null)
+
+    // 1. Multiple UNKNOWN provenance rows -> Unavailable (never counted as verified observations)
+    val unknownRows = listOf(
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 60_000L, pingMs = 45, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = null,
+        provenance = MeasurementProvenance.UNKNOWN.name
+      ),
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 120_000L, pingMs = 46, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = null,
+        provenance = MeasurementProvenance.UNKNOWN.name
+      )
+    )
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(listOf(unmeasuredFra), unknownRows, nowMillis = now)
+        is RecommendationOutcome.Unavailable
+    )
+
+    // 2. Multiple CACHE_FRESHNESS_VERIFIED rows -> Unavailable
+    val cacheRows = unknownRows.map { it.copy(provenance = MeasurementProvenance.CACHE_FRESHNESS_VERIFIED.name) }
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(listOf(unmeasuredFra), cacheRows, nowMillis = now)
+        is RecommendationOutcome.Unavailable
+    )
+
+    // 3. Duplicate rows sharing the SAME measurementGenerationId count as only 1 -> InsufficientData when minSamples = 2
+    val dupGenRows = listOf(
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 60_000L, pingMs = 45, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = "same-gen",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
+      ),
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 10_000L, pingMs = 45, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = "same-gen",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
+      )
+    )
+    val dupOutcome = SmartServerAdvisor.recommendOutcome(listOf(unmeasuredFra), dupGenRows, nowMillis = now, minSamples = 2)
+    assertTrue(dupOutcome is RecommendationOutcome.InsufficientData)
+    assertEquals(1, (dupOutcome as RecommendationOutcome.InsufficientData).availableSamples)
+
+    // 4. Scalar live reading sharing the same generation as history does NOT double-count or reach HIGH confidence
+    val sameGenLive = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult(
+        popId = "fra", testedIp = "1.1.1.1", testedPort = 27015, avgPingMs = 45,
+        jitterMs = null, packetLossPercent = null, status = PingStatus.GOOD, stabilityScore = null,
+        lastTestedAt = now,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        sampleCount = null,
+        confidence = MeasurementConfidence.MEDIUM,
+        isLegacy = false,
+        measurementGenerationId = "same-gen",
+        provenance = MeasurementProvenance.CACHE_FRESHNESS_VERIFIED
+      )
+    )
+    val sameGenOutcome = SmartServerAdvisor.recommendOutcome(listOf(sameGenLive), listOf(dupGenRows.first()), nowMillis = now, minSamples = 2)
+    assertTrue(sameGenOutcome is RecommendationOutcome.InsufficientData)
+
+    // 5. Even with 3 distinct verified scalar generations, scalar Valve getter (sampleCount == null) NEVER earns HIGH confidence.
+    val threeScalarGens = listOf("g1", "g2", "g3").mapIndexed { idx, gid ->
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - (idx + 1) * 60_000L, pingMs = 45 + idx,
+        jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false,
+        measurementGenerationId = gid,
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION.name
+      )
+    }
+    val scalarLiveGen4 = sameGenLive.copy(
+      pingResult = sameGenLive.pingResult!!.copy(
+        measurementGenerationId = "g4",
+        provenance = MeasurementProvenance.VERIFIED_REFRESH_GENERATION
+      )
+    )
+    val scalarRec = (SmartServerAdvisor.recommendOutcome(listOf(scalarLiveGen4), threeScalarGens, nowMillis = now)
+      as RecommendationOutcome.Available).recommendation
+    assertEquals(4, scalarRec.sampleCount)
+    assertEquals(MeasurementConfidence.MEDIUM, scalarRec.confidence)
+
+    // 6. Unknown provenance on live reading keeps confidence conservative (LOW)
+    val unknownLive = sameGenLive.copy(
+      pingResult = sameGenLive.pingResult.copy(
+        measurementGenerationId = null,
+        provenance = MeasurementProvenance.UNKNOWN
+      )
+    )
+    val unknownLiveRec = (SmartServerAdvisor.recommendOutcome(listOf(unknownLive), emptyList(), nowMillis = now, minSamples = 1)
+      as RecommendationOutcome.Available).recommendation
+    assertEquals(MeasurementConfidence.LOW, unknownLiveRec.confidence)
   }
 
   @Test

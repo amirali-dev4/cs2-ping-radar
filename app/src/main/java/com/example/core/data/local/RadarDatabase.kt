@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -15,6 +16,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.core.model.Continent
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementSource
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
@@ -107,7 +109,12 @@ data class CachedPingEntity(
   val sampleCount: Int? = null,
   val confidence: String = MeasurementConfidence.NONE.name,
   val isLegacy: Boolean = false,
-  val errorMessage: String? = null
+  val errorMessage: String? = null,
+  val readAtMs: Long? = null,
+  val freshnessVerifiedAtMs: Long? = null,
+  val refreshCompletedAtMs: Long? = null,
+  val measurementGenerationId: String? = null,
+  val provenance: String = MeasurementProvenance.UNKNOWN.name
 ) {
   fun toDomain(): PingResult {
     val parsedType = runCatching { MeasurementType.valueOf(measurementType) }
@@ -118,6 +125,8 @@ data class CachedPingEntity(
       .getOrDefault(if (isLegacy) MeasurementState.STALE else MeasurementState.UNAVAILABLE)
     val parsedConfidence = runCatching { MeasurementConfidence.valueOf(confidence) }
       .getOrDefault(MeasurementConfidence.NONE)
+    val parsedProvenance = runCatching { MeasurementProvenance.valueOf(provenance) }
+      .getOrDefault(MeasurementProvenance.UNKNOWN)
     val parsedStatus = if (isLegacy) {
       PingStatus.STALE
     } else {
@@ -142,7 +151,12 @@ data class CachedPingEntity(
       sampleCount = sampleCount,
       confidence = parsedConfidence,
       isLegacy = isLegacy,
-      errorMessage = errorMessage
+      errorMessage = errorMessage,
+      readAtMs = readAtMs ?: lastTestedAt,
+      freshnessVerifiedAtMs = freshnessVerifiedAtMs,
+      refreshCompletedAtMs = refreshCompletedAtMs,
+      measurementGenerationId = measurementGenerationId,
+      provenance = parsedProvenance
     )
   }
 
@@ -164,12 +178,22 @@ data class CachedPingEntity(
       sampleCount = result.sampleCount,
       confidence = result.confidence.name,
       isLegacy = result.isLegacy,
-      errorMessage = result.errorMessage
+      errorMessage = result.errorMessage,
+      readAtMs = result.readAtMs,
+      freshnessVerifiedAtMs = result.freshnessVerifiedAtMs,
+      refreshCompletedAtMs = result.refreshCompletedAtMs,
+      measurementGenerationId = result.measurementGenerationId,
+      provenance = result.provenance.name
     )
   }
 }
 
-@Entity(tableName = "ping_history")
+@Entity(
+  tableName = "ping_history",
+  indices = [
+    Index(value = ["popId", "measurementGenerationId"], unique = true)
+  ]
+)
 data class PingHistoryEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0,
   val popId: String,
@@ -182,7 +206,12 @@ data class PingHistoryEntity(
   val measurementState: String = MeasurementState.UNAVAILABLE.name,
   val viaRelayPopId: String? = null,
   val confidence: String = MeasurementConfidence.NONE.name,
-  val isLegacy: Boolean = false
+  val isLegacy: Boolean = false,
+  val readAtMs: Long? = null,
+  val freshnessVerifiedAtMs: Long? = null,
+  val refreshCompletedAtMs: Long? = null,
+  val measurementGenerationId: String? = null,
+  val provenance: String = MeasurementProvenance.UNKNOWN.name
 ) {
   fun toDomain(): PingHistoryPoint = PingHistoryPoint(
     timestampMillis = timestampMillis,
@@ -196,7 +225,13 @@ data class PingHistoryEntity(
     viaRelayPopId = viaRelayPopId,
     confidence = runCatching { MeasurementConfidence.valueOf(confidence) }
       .getOrDefault(MeasurementConfidence.NONE),
-    isLegacy = isLegacy
+    isLegacy = isLegacy,
+    readAtMs = readAtMs,
+    freshnessVerifiedAtMs = freshnessVerifiedAtMs,
+    refreshCompletedAtMs = refreshCompletedAtMs,
+    measurementGenerationId = measurementGenerationId,
+    provenance = runCatching { MeasurementProvenance.valueOf(provenance) }
+      .getOrDefault(MeasurementProvenance.UNKNOWN)
   )
 }
 
@@ -336,6 +371,8 @@ interface RadarDao {
       AND isLegacy = 0
       AND measurementState = 'SUCCESS'
       AND measurementType IN ('DIRECT_POP_RTT', 'RELAYED_DATACENTER_RTT', 'GAME_SERVER_RTT')
+      AND provenance = 'VERIFIED_REFRESH_GENERATION'
+      AND measurementGenerationId IS NOT NULL
     ORDER BY timestampMillis ASC
     """
   )
@@ -348,6 +385,8 @@ interface RadarDao {
       AND isLegacy = 0
       AND measurementState = 'SUCCESS'
       AND measurementType IN ('DIRECT_POP_RTT', 'RELAYED_DATACENTER_RTT', 'GAME_SERVER_RTT')
+      AND provenance = 'VERIFIED_REFRESH_GENERATION'
+      AND measurementGenerationId IS NOT NULL
     ORDER BY timestampMillis ASC
     """
   )
@@ -358,8 +397,13 @@ interface RadarDao {
   )
   fun observeAll24hHistory(minTimestamp: Long): Flow<List<PingHistoryEntity>>
 
-  @Insert
-  suspend fun insertHistoryPoint(point: PingHistoryEntity)
+  /**
+   * Uses [OnConflictStrategy.IGNORE] with the unique index on `(popId, measurementGenerationId)`
+   * so repeated reads of the same refresh generation never create duplicate history entries.
+   * Returns `-1L` when ignored as a duplicate.
+   */
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertHistoryPoint(point: PingHistoryEntity): Long
 
   @Query("DELETE FROM ping_history WHERE timestampMillis < :cutoffMillis")
   suspend fun pruneHistoryOlderThan(cutoffMillis: Long)
@@ -384,7 +428,7 @@ interface RadarDao {
     PingHistoryEntity::class,
     RouteSnapshotEntity::class
   ],
-  version = 5,
+  version = 6,
   exportSchema = false
 )
 abstract class RadarDatabase : RoomDatabase() {
@@ -489,6 +533,35 @@ abstract class RadarDatabase : RoomDatabase() {
       }
     }
 
+    /**
+     * Explicit non-destructive migration from v5 to v6 adding measurement provenance metadata
+     * and a unique `(popId, measurementGenerationId)` index on `ping_history`.
+     *
+     * All existing v5 rows are preserved intact with `provenance = 'UNKNOWN'` and
+     * `measurementGenerationId = NULL` so historical records are never deleted or
+     * misclassified as newly verified independent refresh generations.
+     * SQLite treats distinct `NULL` generation IDs as non-conflicting in UNIQUE indexes.
+     */
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE cached_pings ADD COLUMN readAtMs INTEGER")
+        db.execSQL("ALTER TABLE cached_pings ADD COLUMN freshnessVerifiedAtMs INTEGER")
+        db.execSQL("ALTER TABLE cached_pings ADD COLUMN refreshCompletedAtMs INTEGER")
+        db.execSQL("ALTER TABLE cached_pings ADD COLUMN measurementGenerationId TEXT")
+        db.execSQL("ALTER TABLE cached_pings ADD COLUMN provenance TEXT NOT NULL DEFAULT 'UNKNOWN'")
+
+        db.execSQL("ALTER TABLE ping_history ADD COLUMN readAtMs INTEGER")
+        db.execSQL("ALTER TABLE ping_history ADD COLUMN freshnessVerifiedAtMs INTEGER")
+        db.execSQL("ALTER TABLE ping_history ADD COLUMN refreshCompletedAtMs INTEGER")
+        db.execSQL("ALTER TABLE ping_history ADD COLUMN measurementGenerationId TEXT")
+        db.execSQL("ALTER TABLE ping_history ADD COLUMN provenance TEXT NOT NULL DEFAULT 'UNKNOWN'")
+
+        db.execSQL(
+          "CREATE UNIQUE INDEX IF NOT EXISTS `index_ping_history_popId_measurementGenerationId` ON `ping_history` (`popId`, `measurementGenerationId`)"
+        )
+      }
+    }
+
     @Volatile private var instance: RadarDatabase? = null
 
     fun getInstance(context: Context): RadarDatabase {
@@ -498,7 +571,7 @@ abstract class RadarDatabase : RoomDatabase() {
           RadarDatabase::class.java,
           "cs2_ping_radar.db"
         )
-          .addMigrations(MIGRATION_4_5)
+          .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
           .build()
           .also { instance = it }
       }

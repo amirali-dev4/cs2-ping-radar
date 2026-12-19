@@ -2,6 +2,7 @@ package com.example.core.network
 
 import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementProvenance
 import com.example.core.model.MeasurementResult
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
@@ -108,6 +109,11 @@ class PingEngine(
           sampleCount = null,
           confidence = MeasurementConfidence.NONE,
           isLegacy = false,
+          readAtMs = nowMillis,
+          freshnessVerifiedAtMs = null,
+          refreshCompletedAtMs = null,
+          measurementGenerationId = null,
+          provenance = MeasurementProvenance.UNKNOWN,
           errorMessage = when (freshnessState) {
             MeasurementState.INITIALIZING -> "SDR ping data refresh is still in progress."
             MeasurementState.STALE -> "SDR ping data is stale and has not been refreshed."
@@ -319,6 +325,7 @@ class PingEngine(
 
       return PingResult(
         popId = pop.id,
+        // Metadata from GetSDRConfig; GetDirectPingToPOP() measures by POP ID, not this IP:Port.
         testedIp = relay?.ip.orEmpty(),
         testedPort = relay?.port ?: 0,
         avgPingMs = if (measurement.state == MeasurementState.SUCCESS && measurement.rttMs != null && measurement.rttMs >= 0) {
@@ -338,7 +345,12 @@ class PingEngine(
         sampleCount = measurement.sampleCount,
         confidence = measurement.confidence,
         isLegacy = measurement.isLegacy,
-        errorMessage = measurement.errorMessage
+        errorMessage = measurement.errorMessage,
+        readAtMs = measurement.readAtMs,
+        freshnessVerifiedAtMs = measurement.freshnessVerifiedAtMs,
+        refreshCompletedAtMs = measurement.refreshCompletedAtMs,
+        measurementGenerationId = measurement.measurementGenerationId,
+        provenance = measurement.provenance
       )
     }
 
@@ -390,26 +402,38 @@ class PingEngine(
     }
 
     /**
-     * Classifies [MeasurementConfidence] from validity, freshness, and reported sample count.
+     * Classifies [MeasurementConfidence] under one unified policy across code, UI, and tests:
      *
-     * Never equates official API origin alone with statistical [MeasurementConfidence.HIGH]:
-     * - >= 3 fresh independent samples -> [MeasurementConfidence.HIGH]
-     * - 2 fresh independent samples, OR fresh official SDR scalar reading (`sampleCount == null`,
-     *   age <= half of `maxFreshAgeMillis`) -> [MeasurementConfidence.MEDIUM]
-     * - aged or single independent sample (`sampleCount == 1`) -> [MeasurementConfidence.LOW]
-     * - non-SUCCESS or invalid/legacy type -> [MeasurementConfidence.NONE]
+     * - [MeasurementConfidence.HIGH]: Only when >= 3 valid, fresh, independently observed samples
+     *   are genuinely available (`sampleCount >= 3`, `0 <= ageMillis <= maxFreshAgeMillis`).
+     * - [MeasurementConfidence.MEDIUM]: 2 valid fresh independent samples, OR a sufficiently fresh
+     *   scalar official SDR estimate (`sampleCount == null`, `type.isOfficialSdr`,
+     *   `0 <= ageMillis <= maxFreshAgeMillis / 2`).
+     * - [MeasurementConfidence.LOW]: Valid reading within the freshness window with weaker evidence
+     *   (`sampleCount == 1`, aged scalar official SDR estimate in upper half of freshness window,
+     *   or non-official scalar reading).
+     * - [MeasurementConfidence.NONE]: Unavailable, initializing, failed, stale/expired
+     *   (`ageMillis > maxFreshAgeMillis`), negative age (`ageMillis < 0`), legacy, invalid type,
+     *   or unverifiable sample count (`sampleCount <= 0`).
      */
     fun computeConfidence(
       type: MeasurementType,
       state: MeasurementState,
       sampleCount: Int?,
       ageMillis: Long,
-      maxFreshAgeMillis: Long = (ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS * 1000f).toLong()
+      maxFreshAgeMillis: Long = (ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS * 1000f).toLong(),
+      isLegacy: Boolean = false
     ): MeasurementConfidence {
-      if (state != MeasurementState.SUCCESS || !type.isValidForRecommendations || ageMillis < 0L) {
+      if (isLegacy ||
+        state != MeasurementState.SUCCESS ||
+        !type.isValidForRecommendations ||
+        maxFreshAgeMillis < 0L ||
+        ageMillis < 0L ||
+        ageMillis > maxFreshAgeMillis ||
+        (sampleCount != null && sampleCount <= 0)
+      ) {
         return MeasurementConfidence.NONE
       }
-      if (ageMillis > maxFreshAgeMillis) return MeasurementConfidence.LOW
       return when {
         sampleCount != null && sampleCount >= 3 -> MeasurementConfidence.HIGH
         sampleCount != null && sampleCount == 2 -> MeasurementConfidence.MEDIUM

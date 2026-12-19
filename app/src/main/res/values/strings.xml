@@ -81,6 +81,10 @@
     <string name="confidence_medium">Medium</string>
     <string name="confidence_low">Low</string>
     <string name="confidence_none">None</string>
+    <string name="provenance_label">Provenance</string>
+    <string name="provenance_verified_refresh">Verified Refresh</string>
+    <string name="provenance_cache_verified">Cache Verified (Age Only)</string>
+    <string name="provenance_unknown">Unknown</string>
     <string name="detail_heuristic_note">App heuristic (not an official Valve metric)</string>
     <string name="detail_via_relay">Via Relay POP</string>
     <string name="detail_legacy_history_notice">Includes legacy pre-refactor A2S entries (excluded from recommendations).</string>
@@ -131,7 +135,8 @@
     <string name="detail_rtt_estimate_label">Estimated RTT</string>
     <string name="detail_rtt_avg_label">Average RTT (%1$s samples)</string>
     <string name="detail_valve_sdr_title">Valve SDR - %1$s</string>
-    <string name="detail_tested_relay">Tested Relay (IP:Port)</string>
+    <string name="detail_tested_relay">Relay Endpoint Metadata</string>
+    <string name="detail_relay_metadata_note">Metadata from GetSDRConfig; GetDirectPingToPOP() measures by POP ID, not this specific IP:Port.</string>
     <string name="detail_pop_code">POP Code</string>
     <string name="detail_pop_region">POP / Region</string>
     <string name="detail_relay_count">Available Relays</string>
@@ -199,7 +204,7 @@
     <string name="cd_clear_search">Clear search text</string>
     <string name="cd_pop_row">SDR POP %1$s, %2$s, ping %3$s</string>
     <string name="cd_map_pin">Map marker for POP %1$s</string>
-    <string name="cd_copy_ip">Copy relay IP and port</string>
+    <string name="cd_copy_ip">Copy relay metadata IP and port</string>
     <string name="cd_retest_pop">Re-test POP latency</string>
     <string name="cd_compare_routes">Compare ISP routes</string>
 
