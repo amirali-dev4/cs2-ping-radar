@@ -69,15 +69,23 @@ Implement a narrowly scoped ICMP Echo client using Android's `android.system.Os`
 
 - Open `AF_INET + SOCK_DGRAM + IPPROTO_ICMP`; do not open `SOCK_RAW`.
 - Do not execute a shell `ping` process and do not add NDK/JNI code.
-- Use an ICMP Echo identifier/sequence strategy and validate the sender address, Echo Reply type, and sequence before accepting a response.
+- A Linux/Android ping socket carries the **ICMP header and payload**, but not the IPv4 header, in the data returned by receive. Parse the buffer from the ICMP header; do not expect or skip a 20-byte IPv4 header.
+- For `SOCK_DGRAM/IPPROTO_ICMP`, the Echo Identifier is associated with the socket's local port. The kernel sanitizes the outgoing Echo header, sets the identifier from that local socket identity, and recomputes the outgoing ICMP checksum. Do not depend on a caller-chosen identifier being preserved, and do not manually construct an IPv4 header or rely on a user-supplied checksum.
+- Match a reply using all of: exact sender IPv4 address, ICMP type `ECHO_REPLY (0)`, code `0`, expected sequence number, and a per-request cryptographically random nonce in the payload. Keep at most one outstanding Echo request per socket. The kernel's ping-socket demultiplexing uses the socket identifier; the app-level sequence and nonce prevent stale or unrelated payloads from being accepted as the current sample.
 - Capture send/receive times with a monotonic clock (`System.nanoTime()`), not wall-clock time.
-- Close every file descriptor in `finally`, including timeout, exception, and cancellation paths.
+- Use `Os.poll()` plus `StructPollfd` for receive readiness and timeout handling. Poll in short bounded slices and check coroutine cancellation between polls. Do **not** rely on `Os.setsockoptTimeval()`: Android added that method in API 29, while this app has `minSdk = 24`. `Os.poll()`, `StructPollfd`, and `Os.close()` are available from API 21.
+- The worker that opens a file descriptor owns its full lifecycle: bind, send, poll, receive, and close. A cancellation callback on another thread must never close the descriptor while a native call may be using it. The owning worker closes it exactly once in `finally`, guarded against duplicate cleanup. A 100 ms maximum poll slice bounds cancellation-detection latency without cross-thread close races.
 - Bind the unconnected file descriptor to the scan's captured Android `Network` before sending.
 
-Android's own `iputils` ping implementation attempts `SOCK_DGRAM/IPPROTO_ICMP` before its privileged raw-socket fallback. This supports investigating the datagram ping-socket route, but does **not** prove that every Android OEM build permits this app UID to open it. Runtime permission/availability must be verified on actual devices. If the socket is denied, report provider-unavailable; do not silently fall back to raw sockets, TCP, A2S, or a shell command.
+Android's own `iputils` ping implementation attempts `SOCK_DGRAM/IPPROTO_ICMP` before its privileged raw-socket fallback, and its receive parser uses a zero-length IP-header offset for ping sockets. This supports investigating the datagram ping-socket route, but does **not** prove that every Android OEM build permits this app UID to open it. Runtime permission/availability must be verified on actual devices. If the socket is denied, report provider-unavailable; do not silently fall back to raw sockets, TCP, A2S, or a shell command.
+
+The existing manifest already declares `INTERNET` and `ACCESS_NETWORK_STATE`. This ICMP socket design requires **no new manifest permission**; that does not guarantee that the device kernel permits the app UID to create a ping socket.
 
 References:
 - Android AOSP ping implementation: https://android.googlesource.com/platform/external/iputils/+/refs/heads/master/ping.c
+- Linux ping-socket semantics (ICMP identifier maps to the socket's local port; kernel sanitizes ID/checksum): https://openwall.info/wiki/people/segoon/ping
+- Android `Os` API (including `poll` and the API-29 `setsockoptTimeval`): https://developer.android.com/reference/android/system/Os
+- Android `StructPollfd` (API 21+): https://developer.android.com/reference/android/system/StructPollfd
 - Android `Network.bindSocket(FileDescriptor)` (API 23+): https://developer.android.com/reference/android/net/Network#bindSocket(java.io.FileDescriptor)
 
 ## 6. Proposed architecture
@@ -117,50 +125,90 @@ Per-IP RelayIcmpResult
 
 Create a deterministic catalog from the current `List<SdrPop>`:
 
-- Validate each candidate as a numeric IPv4 address; do not perform DNS lookups.
-- Use canonical IP as the unique probe key.
-- Preserve all metadata associations (`popId` and relay port) for display.
-- Probe a repeated IP only once per scan, even if it is listed with different ports or in multiple POPs.
-- Treat the port as metadata only. ICMP Echo does not target a TCP/UDP port.
-- Reject invalid, unspecified, loopback, link-local, multicast, and broadcast targets before opening a socket.
+- Parse each candidate as a numeric IPv4 literal only; never perform DNS lookup or accept a hostname in this pipeline.
+- Canonicalize the numeric IPv4 address before deduplication. Use canonical IP as the unique probe key, not IP:port.
+- Preserve every metadata association (`popId` and relay port) for display. If the same IP occurs under multiple POPs or multiple relay ports, probe it once globally per scan.
+- ICMP Echo has no TCP/UDP destination port. Relay port remains metadata only and must not create another ICMP target.
+- For production Relay catalog entries, accept only globally reachable unicast IPv4 destinations. Reject invalid, unspecified, private-use, shared CGNAT, loopback, link-local, multicast, broadcast, benchmarking, documentation, and other IANA special-purpose ranges whose registry entry is not globally reachable. The initial explicit denylist must include:
+  - `0.0.0.0/8`;
+  - RFC1918: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`;
+  - shared/CGNAT: `100.64.0.0/10`;
+  - loopback: `127.0.0.0/8`;
+  - link-local: `169.254.0.0/16`;
+  - documentation: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`;
+  - benchmarking: `198.18.0.0/15`;
+  - multicast: `224.0.0.0/4`;
+  - reserved: `240.0.0.0/4`;
+  - limited broadcast: `255.255.255.255/32).
+- Apply the current IANA IPv4 Special-Purpose Address Registry's **Globally Reachable** field for remaining special-purpose ranges, respecting any more-specific exceptions instead of blindly rejecting an entire aggregate block that has globally reachable sub-allocations.
+- The Stage 0 loopback test deliberately bypasses `RelayTargetCatalog` and calls the low-level ICMP client directly with `127.0.0.1`. Production catalog filtering remains strict.
+
+Reference: https://www.iana.org/assignments/iana-ipv4-special-registry
 
 ### 6.2 Android transport
 
 Introduce a single-target abstraction (proposed name: `AndroidIcmpEchoClient`) and keep OS socket operations out of the ViewModel and UI.
 
-- Capture `ConnectivityManager.activeNetwork` once at scan start. A missing network or unavailable Internet-capable network produces a typed unavailable result.
-- Bind each unconnected ICMP file descriptor to that captured `Network` using `Network.bindSocket(fd)`.
-- Do not call `ConnectivityManager.bindProcessToNetwork()`.
-- Use numeric Relay IPv4 values directly; no DNS resolution is needed.
-- Use an initial default of 3 Echo attempts per IP, a 1,000 ms per-attempt timeout, and a 250 ms spacing between attempts. Keep these values configurable and tune them after device testing.
-- Start with at most 4 concurrent target IPs. Cancellation must stop pending work and close active sockets.
-- Keep a scan-level deadline so a large or mostly non-responsive Relay list cannot block the UI indefinitely.
+**Network selection and lifecycle**
 
-If the OS rejects `SOCK_DGRAM/IPPROTO_ICMP` (for example, permission denied or protocol unavailable), expose the exact capability/error state. There is no protocol fallback in this provider.
+- Capture `ConnectivityManager.activeNetwork` once at scan start and retain that exact `Network` object for the entire scan.
+- Require an active network with `NET_CAPABILITY_INTERNET` to start a production Relay scan. Capture `NET_CAPABILITY_VALIDATED` as diagnostic metadata, but do not use lack of validation by itself to mislabel an ICMP result as a socket failure. A captive portal or restricted network can still be tested; the diagnostic report must disclose the unvalidated state.
+- Do **not** require `NET_CAPABILITY_NOT_VPN`. When a VPN is the active default network, it is part of the user's chosen route and the app should attempt the probe through that captured network. Record whether the active network is a VPN; do not bypass it or globally rebind the process.
+- Bind each unconnected ICMP file descriptor to the captured `Network` using `Network.bindSocket(fd)`. Do not call `ConnectivityManager.bindProcessToNetwork()`.
+- Register a default-network callback for the scan lifetime. If the captured default network is lost or replaced, stop the scan and mark unfinished targets `NETWORK_CHANGED`; do not relabel them `NO_ECHO_REPLY` and do not continue the same scan over a different network. A subsequent run must capture a new network and receive a new scan ID.
+- Stage 0 must test Wi-Fi, mobile data, VPN active, and a Wi-Fi ↔ mobile network switch while a scan is in progress.
+
+**Socket operation and cancellation**
+
+- Use numeric Relay IPv4 values directly; no DNS resolution is needed.
+- Use `Os.poll()` with a maximum 100 ms wait slice for receive readiness. After each poll, check coroutine cancellation and the monotonic scan deadline before receiving or sending another request.
+- All operations on a file descriptor, including close, remain on its owning worker. Do not close a descriptor from a cancellation handler or another thread. Close exactly once in the owning worker's `finally` block.
+- If the OS rejects `SOCK_DGRAM/IPPROTO_ICMP` (for example, permission denied or protocol unavailable), expose the operation and exact errno. There is no protocol fallback in this provider.
+
+**Initial scan budget**
+
+- The full all-Relay scan is **manual user-triggered only** in version 1. It must not be invoked by the existing `autoRefreshEnabled` flow (currently enabled by default with a 60-second interval), a background worker, or a periodic refresh.
+- Permit only one full ICMP scan at a time; do not overlap duplicate scans.
+- Use an initial default of 3 Echo attempts per IP, a 1,000 ms per-attempt timeout, and 250 ms spacing between attempts. Keep these values configurable and tune only after device testing.
+- Start with at most 4 concurrent target IPs.
+- Enforce a **30-second scan-wide deadline**, measured monotonically from scan start. This is a hard budget, not 30 seconds per worker or per target.
+- At the deadline, mark a target that has started but whose three-attempt cycle is incomplete as `DEADLINE_EXCEEDED`; mark targets that have not started as `SKIPPED_DEADLINE`. A user-initiated stop is `CANCELLED`, and a default-network change is `NETWORK_CHANGED`. These states are not interchangeable.
+
+References:
+- Android network-state guidance: https://developer.android.com/develop/connectivity/network-ops/reading-network-state
+- Android `NetworkCapabilities`: https://developer.android.com/reference/android/net/NetworkCapabilities
+- Android `Network.bindSocket(FileDescriptor)`: https://developer.android.com/reference/android/net/Network#bindSocket(java.io.FileDescriptor)
 
 ### 6.3 Result semantics
 
 Each unique IP produces a `RelayIcmpResult` containing at least:
 
-- canonical `relayIp` and associated POP IDs;
+- canonical `relayIp` and all associated POP IDs;
 - scan ID and measurement timestamp;
-- status: success, no Echo Reply, invalid target, network unavailable, socket unavailable/error, or cancelled;
-- attempts sent and valid Echo Replies received;
-- individual RTT samples and min/average/max RTT;
-- jitter only when at least two valid samples exist;
-- reply rate / timeout count, without calling an ICMP-filtered target “offline”.
+- per-attempt sequence, nonce correlation outcome, sent/completed state, and optional RTT;
+- status: `RESPONDED` (at least one valid Echo Reply), `NO_ECHO_REPLY` (all three attempts completed without a valid Echo Reply), `INVALID_TARGET`, `NETWORK_UNAVAILABLE`, `SOCKET_UNAVAILABLE`, `SOCKET_ERROR`, `NETWORK_CHANGED`, `DEADLINE_EXCEEDED` (started but incomplete), `SKIPPED_DEADLINE` (never started), or `CANCELLED`;
+- attempts sent, attempts completed, valid Echo Replies received, and timeout/error counts;
+- individual RTT samples and min/average/max RTT when at least one valid reply exists;
+- per-IP jitter under the rule below.
 
-Only a matching Echo Reply yields an RTT sample. An ICMP error or timeout is not a successful ping. A target that refuses ICMP must be labelled “No ICMP reply”, not “server offline”.
+Only a matching Echo Reply yields an RTT sample. A timeout, an ICMP error, or an OS socket error is not a successful ping. A target that does not answer ICMP must be labelled “No ICMP reply”, not “server offline”.
+
+**Jitter definition:** use the mean absolute RTT difference only between adjacent request indices when both adjacent requests received valid replies. For example, if attempts 1 and 3 reply but attempt 2 times out, do **not** calculate `abs(rtt3 - rtt1)`; those samples are not adjacent observations. Jitter remains `null` unless at least one adjacent successful pair exists. Do not pass a compressed list of successful RTTs to the existing `PingEngine.calculateJitter()` because that helper bridges gaps after failed attempts.
 
 ### 6.4 POP summary
 
 For each POP, calculate:
 
-- **Median Relay RTT:** median of the per-IP average RTT values for successful, distinct Relay IPs associated with that POP.
-- **Coverage:** successful unique Relay IPs / total unique Relay IPs associated with that POP.
+- **Per-IP average:** arithmetic mean of that IP's valid RTT samples.
+- **Summary-eligible IP:** the target's full three-attempt cycle completed and at least 2 of its 3 Echo attempts received valid replies. A 1/3 IP remains visible in per-IP details and counts as a responding IP, but is not eligible for the POP median.
+- **Median Relay RTT:** median of the per-IP averages for all summary-eligible, distinct IPs associated with that POP. Every eligible IP receives equal weight, whether it has 2/3 or 3/3 replies; do not weight one IP more heavily merely because it returned more packets. If no IP qualifies, the POP median is `null`.
+- **Reply coverage:** number of distinct associated IPs with at least one valid Echo Reply divided by **all distinct metadata IPs associated with the POP**, including unprobed or deadline-skipped IPs.
+- **Probe-completion coverage:** number of associated IPs whose full three-attempt cycle completed divided by all distinct metadata IPs associated with the POP.
+- Display the qualified count as well, for example `Median 48 ms · 3/8 IPs qualified`, so partial scan coverage cannot be mistaken for complete POP coverage.
 - Do not use the minimum as the POP score; it can make a POP look artificially good because of one unusually fast endpoint.
 - Do not combine jitter values from different IPs. Keep jitter at the per-IP level.
-- Do not treat the number of Relay IPs as repeated time samples or use it to manufacture HIGH confidence.
+- A shared IP is probed once globally, included once in each POP summary to which Valve metadata associates it, and counted once in scan-wide distinct-IP totals.
+- Do not treat the number of Relay IPs as repeated time samples or use it to manufacture `HIGH` confidence.
 
 The UI and Advisor must label the result as **ICMP Relay RTT** (or equivalent), not simply “CS2 in-game ping”. It must never be compared or averaged with Valve-native SDR metrics unless a later, explicit same-basis comparison is designed.
 
@@ -168,12 +216,15 @@ The UI and Advisor must label the result as **ICMP Relay RTT** (or equivalent), 
 
 After the transport spike passes:
 
-- Add dedicated Room entities for scan runs and per-IP Relay results; use a non-destructive migration from the current database version 6.
-- Store each scan's unique IP result once and preserve its POP associations for historical display.
-- Keep the existing per-POP Valve SDR history and legacy A2S history separate.
+- Keep `RelayIcmpResult` as the per-IP domain model and add dedicated Room entities for scan runs and per-IP Relay results; use a non-destructive migration from the current database version 6.
+- Do not force a many-IP-per-POP result into the existing scalar `PingResult` row or the current one-row-per-POP cache.
+- Reuse the repository's existing shared measurement vocabulary rather than creating duplicate type/source/provenance enums: add `MeasurementType.ICMP_RELAY_RTT`, `MeasurementSource.ANDROID_ICMP`, and a provenance value identifying a validated live ICMP Echo Reply. The per-IP Room entity remains separate to preserve target cardinality; POP summaries carry the shared measurement type/source/provenance.
+- Add a dedicated Relay result status enum for states such as `NETWORK_CHANGED`, `DEADLINE_EXCEEDED`, `SKIPPED_DEADLINE`, and `CANCELLED`; do not overload the current `MeasurementState` to represent scan orchestration states.
+- Keep the existing per-POP Valve SDR history and legacy A2S history separate. ICMP data must never be silently converted into `DIRECT_POP_RTT`, `RELAYED_DATACENTER_RTT`, or `GAME_SERVER_RTT`.
 - On the POP detail screen, show every associated Relay IP, its port as metadata, RTT stats, attempts/replies, and status.
-- On the world map/home summary, show the per-POP median and coverage, with an explicit ICMP label.
-- Keep the raw per-IP result available so an aggregate never hides a failed or unusually slow Relay.
+- On the world map/home summary, show the per-POP median, reply coverage, probe-completion coverage, and the number of summary-eligible IPs, with an explicit ICMP label.
+- Keep the raw per-IP result available so an aggregate never hides a failed, partial, skipped, or unusually slow Relay.
+- Full all-Relay scans remain manual-only and must not be triggered by the existing automatic refresh timer.
 
 ## 7. Implementation stages and gates
 
@@ -182,17 +233,24 @@ After the transport spike passes:
 Build an isolated diagnostic path that does not replace the production scan engine, mutate the existing measurement history, or change the Advisor.
 
 Prove on an actual Android device:
-1. the app UID can open and use the datagram ICMP socket;
-2. loopback Echo works;
-3. a known external IPv4 target returns correctly when ICMP is allowed;
-4. a Valve Relay IP produces a real Echo Reply or an honest no-reply result;
-5. the measured RTT agrees reasonably with another ICMP ping performed on the same connection;
-6. Wi-Fi/mobile network binding is correct;
-7. timeout, cancellation, and socket cleanup work.
 
-Stage 0 must not include internet-dependent tests in GitHub Actions. CI should test pure packet/result logic using fakes; device-only tests run manually on the phone because hosted CI networks may block ICMP.
+1. The app UID can open and use `SOCK_DGRAM/IPPROTO_ICMP`; record the exact `Os.socket` outcome and errno if it fails.
+2. Loopback Echo works by calling `AndroidIcmpEchoClient` directly with `127.0.0.1`, bypassing `RelayTargetCatalog` (which must reject loopback).
+3. A known external IPv4 control target returns valid Echo Replies when ICMP is allowed.
+4. At least one real Valve Relay IPv4 IP returns a matching Echo Reply, or is reported honestly as no ICMP response. No A2S or TCP fallback is permitted.
+5. RTT is calculated from `System.nanoTime()` and agrees with an independent ICMP ping baseline performed against the same numeric target on the same device and same active connection. Compare at least 10 samples per method; on a stable Wi-Fi connection, require:
+   `abs(appMedianMs - baselineMedianMs) <= max(10 ms, 20% of baselineMedianMs)`.
+   Record variance/jitter as context; repeat the comparison if the connection changes or is visibly unstable.
+6. Run the tests on Wi-Fi, mobile data, and with a VPN active. Record transport and whether the active default network is a VPN. Do not require `NET_CAPABILITY_NOT_VPN`.
+7. Switch Wi-Fi ↔ mobile data while a scan is active; confirm the run terminates with `NETWORK_CHANGED`, not `NO_ECHO_REPLY`, and that a later scan captures the new network.
+8. Test both a validated network and a network state with `NET_CAPABILITY_INTERNET` but without `NET_CAPABILITY_VALIDATED`; the latter must be disclosed in diagnostics rather than silently treated as a verified Internet path.
+9. Verify deadline expiration, user cancellation, timeout, and cleanup. All active descriptors must be closed by their owning worker's `finally` path; no cross-thread close is allowed.
 
-**Gate:** do not integrate the provider into the production Radar until the device evidence confirms valid replies and stable RTT timing.
+**Diagnostic report:** Stage 0 must include a copyable report in the diagnostic UI. Include app version, Android API level, device manufacturer/model, scan ID, target IPv4, active network transport(s), VPN-present flag, `INTERNET`/`VALIDATED` capability flags, poll/timeout settings, per-attempt sequence/result/RTT, aggregate RTT statistics, and the failing operation plus errno number/symbol when available. Do not include SSID, MAC address, subscriber identifiers, public client IP, or other unnecessary personal/network identifiers.
+
+Stage 0 must not include Internet-dependent tests in GitHub Actions. CI should test pure packet/result logic using fakes; device-only tests run manually on the phone because hosted CI networks may block ICMP.
+
+**Gate:** do not integrate the provider into the production Radar until the app can open the ping socket on the target device, validate actual Echo Reply packets, pass the numeric RTT comparison above, bind correctly across the tested network types, and demonstrate bounded cancellation/cleanup.
 
 ### Stage 1 — all-Relay scan
 
@@ -208,17 +266,29 @@ Only after real-device measurements are validated, allow the Advisor to rank POP
 
 ## 8. Acceptance criteria
 
+- The target catalog accepts numeric IPv4 literals only and performs no DNS lookup.
+- Production Relay targets are globally reachable unicast IPv4 addresses; the explicit special-purpose denylist and current IANA registry semantics are applied before socket creation.
+- Stage 0 can call the low-level client directly for loopback without weakening production catalog filtering.
 - The target catalog returns exactly one probe target per canonical Relay IPv4, while preserving all POP associations.
-- A repeated IP with multiple relay ports is probed once.
-- Invalid/non-public address classes are rejected before socket creation.
-- Every RTT is based on a validated Echo Reply and monotonic elapsed time.
-- Socket denial is visible and never hidden by a different protocol.
+- A repeated IP with multiple relay ports or POP associations is probed once globally.
+- Datagram ping-socket receive parsing expects an ICMP header plus payload and no IPv4 header.
+- The implementation does not validate a caller-selected Echo Identifier; it validates sender IP, Echo Reply type/code, sequence, and random payload nonce. The kernel-managed ping-socket identifier and checksum behavior is respected.
+- RTT is measured with a monotonic clock and is based only on a validated Echo Reply.
+- Timeout handling uses `Os.poll()`/ `StructPollfd`, compatible with `minSdk = 24`; `Os.setsockoptTimeval()` is not used.
+- File descriptor operations have a single worker owner and close exactly once in that owner's `finally`; no other thread closes a descriptor during poll/send/receive.
+- Socket denial is visible and never hidden by a different protocol. No new manifest permission is added.
 - No Echo Reply is not displayed as 0 ms or as proof that the Relay is offline.
-- Per-IP min/average/max and jitter are null when there are not enough valid samples.
-- POP median and coverage are deterministic and tested, including duplicate/shared IP cases.
-- Scans are bounded, cancellable, and leak no file descriptors.
-- Wi-Fi/mobile route binding uses the captured Android `Network`.
+- Per-IP min/average/max remain null without valid replies; jitter requires at least one adjacent pair of successful attempts and does not bridge failed attempts.
+- POP median includes only fully completed three-attempt IP probes with at least 2/3 replies; every eligible IP has equal weight.
+- Reply coverage and probe-completion coverage both use the full distinct metadata-IP denominator; deadline-skipped targets are not silently removed from coverage.
+- Shared IPs are probed once globally and included once per associated POP.
+- A global 30-second scan deadline is enforced; deadline-exceeded, skipped-deadline, user-cancelled, and network-changed states remain distinct.
+- VPN is not excluded by a `NOT_VPN` requirement; validation state is recorded, and default-network changes abort the scan with `NETWORK_CHANGED`.
+- Full Relay scans are manual-only and never run from the current auto-refresh timer or background periodic work.
+- Stage 0 produces a copyable diagnostic report without unnecessary personal/network identifiers.
+- On a stable Wi-Fi baseline with at least 10 samples, app median RTT satisfies `abs(appMedian - baselineMedian) <= max(10 ms, 20% of baselineMedian)` against an independent ICMP ping to the same IP on the same device and connection.
 - CI never relies on external ICMP availability.
+- Shared measurement enums identify ICMP RTT consistently, while per-IP storage remains separate from scalar POP rows.
 - Official Valve measurements, legacy A2S records, and new ICMP results remain distinguishable in code, storage, and UI.
 
 ## 9. Risks and explicit limitations
@@ -227,8 +297,26 @@ Only after real-device measurements are validated, allow the Advisor to rank POP
 2. Some Android OEM/kernel builds may deny unprivileged ping sockets to ordinary app UIDs. Stage 0 is a hard feasibility gate.
 3. ICMP may be deprioritized differently from UDP game traffic; ICMP RTT is a network diagnostic signal, not a guarantee of game latency.
 4. A POP may expose multiple distinct Relay IPs, and one Relay IP may be shared by multiple POP metadata entries. Deduplication and coverage must remain visible.
-5. IPv6 is intentionally excluded until Valve's current metadata format and the app's parser/model support it.
+5. A 30-second full-scan deadline intentionally means some of a large Relay catalogue may remain unprobed in a single run. The report and UI must expose skipped targets and the full catalogue denominator rather than implying full coverage.
+6. A VPN, split-tunnel policy, captive portal, or network transition can change whether ICMP traffic reaches its destination. Network transport, VPN state, validation state, and network-change status must remain visible in diagnostics.
+7. IPv6 is intentionally excluded until Valve's current metadata format and the app's parser/model support it.
+8. The 2-of-3 reply threshold for POP-median eligibility is a first-version policy. It must remain explicit and testable; it can be revisited only with observed Stage 0/Stage 1 data, not silently changed.
 
-## 10. Decision requested
+## 10. Review items resolved
 
-Approve or amend this design before implementation. The first implementation plan will cover **Stage 0 only**. Production integration will remain gated on successful real-device evidence.
+The 2026-12-20 review items are reflected in this revision:
+
+1. **Android API compatibility:** no `Os.setsockoptTimeval`; timeout/cancellation uses API-21 `Os.poll` and `StructPollfd`.
+2. **Ping-socket packet format:** ICMP header + payload only; no IPv4 header. Kernel-managed Identifier/local-port mapping and checksum are respected. Reply matching uses sender, type/code, sequence, and random payload nonce.
+3. **Descriptor race:** short poll slices, one worker owns the descriptor lifecycle, cancellation is checked between polls, and only that worker closes in `finally`.
+4. **Address filtering:** loopback test bypasses the production catalog; catalog validates numeric IPv4 and rejects non-globally reachable special-purpose ranges, including RFC1918 and CGNAT.
+5. **Scan budget:** explicit 30-second global deadline; `DEADLINE_EXCEEDED`, `SKIPPED_DEADLINE`, `CANCELLED`, and `NETWORK_CHANGED` are distinct. Coverage denominators use the full metadata catalogue.
+6. **Statistics:** POP median uses per-IP averages from fully completed 3-attempt probes with at least 2 replies; all eligible IPs have equal weight. Jitter only uses adjacent successful attempts. Shared IP handling is explicit.
+7. **Network state:** VPN is allowed as the active default route; `VALIDATED` is diagnostic, not a hard gate. A network change terminates the scan distinctly.
+8. **Automatic refresh:** the full Relay scan is manual-only and single-flight.
+9. **Stage 0 evidence:** numeric baseline tolerance and copyable diagnostic report are specified.
+10. **Existing type system:** extend shared measurement enums for ICMP; keep the per-IP Room model separate because the current `PingResult` is scalar per POP.
+
+## 11. Decision requested
+
+Approve or amend this revised design before implementation. The first implementation plan will cover **Stage 0 only**. Production integration will remain gated on successful real-device evidence.
