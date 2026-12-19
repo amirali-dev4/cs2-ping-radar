@@ -39,13 +39,15 @@ fun pingStatusColor(status: PingStatus, isDark: Boolean): Color = when (status) 
   PingStatus.OPTIMAL -> if (isDark) NeonGreen else NeonGreenAccessibleLight
   PingStatus.GOOD -> if (isDark) NeonYellow else NeonYellowAccessibleLight
   PingStatus.FAIR -> if (isDark) NeonOrange else NeonOrangeAccessibleLight
-  PingStatus.HIGH, PingStatus.OFFLINE -> if (isDark) NeonRed else NeonRedAccessibleLight
-  PingStatus.PROBING -> if (isDark) NeonCyan else NeonCyanAccessibleLight
+  PingStatus.HIGH, PingStatus.OFFLINE, PingStatus.FAILED -> if (isDark) NeonRed else NeonRedAccessibleLight
+  PingStatus.PROBING, PingStatus.INITIALIZING -> if (isDark) NeonCyan else NeonCyanAccessibleLight
+  PingStatus.STALE -> if (isDark) NeonOrange else NeonOrangeAccessibleLight
+  PingStatus.UNAVAILABLE -> if (isDark) NeonPurple else NeonPurpleAccessibleLight
   PingStatus.UNTESTED -> if (isDark) DarkTextSecondary else LightTextSecondary
 }
 
 fun pingMsColor(pingMs: Int?, isDark: Boolean): Color {
-  if (pingMs == null) return if (isDark) NeonRed else NeonRedAccessibleLight
+  if (pingMs == null || pingMs < 0) return if (isDark) DarkTextSecondary else LightTextSecondary
   return when {
     pingMs <= 40 -> if (isDark) NeonGreen else NeonGreenAccessibleLight
     pingMs <= 80 -> if (isDark) NeonYellow else NeonYellowAccessibleLight

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.model.MeasurementState
 import com.example.core.model.SdrPopWithPing
 import com.example.shared.preferredHighFrameRate
 import com.example.ui.theme.LocalRadarColors
@@ -64,13 +65,16 @@ private const val ARC_DASH_PERIOD = 28f
 private const val ARC_DASH_STEPS = 112
 
 fun mapPinColor(item: SdrPopWithPing, colors: RadarExtendedColors): Color {
-  val ping = item.pingResult?.avgPingMs
+  val result = item.pingResult
   return when {
     item.isProbing -> colors.accentCyan
-    item.pingResult == null -> colors.accentCyan.copy(alpha = 0.78f)
-    ping == null -> colors.accentRed // Timeout
-    ping <= 80 -> if (colors.isDark) TURQUOISE_DARK else TURQUOISE_LIGHT // Success
-    else -> colors.accentYellow // High ping
+    result == null || result.measurementState == MeasurementState.UNAVAILABLE ->
+      colors.accentPurple.copy(alpha = 0.85f)
+    result.measurementState == MeasurementState.INITIALIZING -> colors.accentCyan
+    result.isLegacy || result.measurementState == MeasurementState.STALE -> colors.accentOrange
+    !result.hasValidRtt -> colors.accentRed
+    (result.avgPingMs ?: Int.MAX_VALUE) <= 80 -> if (colors.isDark) TURQUOISE_DARK else TURQUOISE_LIGHT
+    else -> colors.accentYellow
   }
 }
 
@@ -811,7 +815,7 @@ private fun MapAnimatedOverlayLayer(
               val pinColor = mapPinColor(item, colors)
               val baseRadius = when {
                 isHighlight -> pinRadiusHighlight
-                item.pingResult?.avgPingMs == null -> pinRadiusOffline
+                item.pingResult?.hasValidRtt != true -> pinRadiusOffline
                 else -> pinRadiusDefault
               }
 
@@ -1000,7 +1004,10 @@ private fun buildCachedOverlayLayout(
   val clusterBadges = HashMap<String, CachedClusterBadge>()
   clusters.filter { !it.isSingle }.forEach { cluster ->
     val bestMember = cluster.members
-      .minByOrNull { it.item.pingResult?.avgPingMs ?: Int.MAX_VALUE }
+      .minByOrNull {
+        if (it.item.pingResult?.hasValidRtt == true) it.item.pingResult.avgPingMs ?: Int.MAX_VALUE
+        else Int.MAX_VALUE
+      }
       ?: cluster.primary
     val clusterColor = mapPinColor(bestMember.item, colors)
     val countLayout = textMeasurer.measure(
@@ -1029,7 +1036,12 @@ private fun buildCachedOverlayLayout(
       { c -> !c.members.any { it.item.pop.id == selectedPopId } },
       { c -> !c.members.any { it.item.isProbing } },
       { !it.isSingle },
-      { c -> c.members.mapNotNull { it.item.pingResult?.avgPingMs }.minOrNull() ?: Int.MAX_VALUE }
+      { c ->
+        c.members
+          .filter { it.item.pingResult?.hasValidRtt == true }
+          .mapNotNull { it.item.pingResult?.avgPingMs }
+          .minOrNull() ?: Int.MAX_VALUE
+      }
     )
   )
 
@@ -1038,10 +1050,11 @@ private fun buildCachedOverlayLayout(
     if (!cluster.isSingle) return@forEach
     val item = cluster.primary.item
     val isSelected = item.pop.id == selectedPopId
-    val showLabel = isSelected || item.isProbing || zoom >= 1.35f || item.pingResult?.avgPingMs != null
+    val hasValid = item.pingResult?.hasValidRtt == true
+    val showLabel = isSelected || item.isProbing || zoom >= 1.35f || hasValid
     if (!showLabel) return@forEach
 
-    val labelText = if (isSelected && item.pingResult?.avgPingMs != null) {
+    val labelText = if (isSelected && hasValid && item.pingResult?.avgPingMs != null) {
       "${item.pop.id.uppercase()} ${item.pingResult.avgPingMs}ms"
     } else {
       item.pop.id.uppercase()

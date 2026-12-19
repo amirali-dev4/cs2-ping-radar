@@ -4,9 +4,17 @@ import androidx.compose.ui.geometry.Offset
 import com.example.core.data.local.PingHistoryEntity
 import com.example.core.model.ComparisonWinner
 import com.example.core.model.Continent
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementResult
+import com.example.core.model.MeasurementSource
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.OriginPreset
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RecommendationOutcome
+import com.example.core.model.RelayNetworkAvailability
 import com.example.core.model.RoutePopMetric
 import com.example.core.model.RouteSnapshot
 import com.example.core.model.RouteTagPreset
@@ -14,15 +22,19 @@ import com.example.core.model.SdrPop
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SdrRelay
 import com.example.core.model.UserPreferences
+import com.example.core.network.LegacyExperimentalUdpProber
 import com.example.core.network.PingEngine
-import com.example.core.network.RealUdpProber
+import com.example.core.network.PopMeasurementProvider
+import com.example.core.network.RelayedPingSample
 import com.example.core.network.RouteComparisonCalculator
 import com.example.core.network.ScanEvent
 import com.example.core.network.SdrConfigResponseDto
 import com.example.core.network.SdrNetworkModule
 import com.example.core.network.SdrPopMapper
 import com.example.core.network.SmartServerAdvisor
-import com.example.core.network.UdpProber
+import com.example.core.network.ValveSdrConstants
+import com.example.core.network.ValveSdrMeasurementProvider
+import com.example.core.network.ValveSdrNativeBridge
 import com.example.core.util.NumberFormatter
 import com.example.features.map.EqualEarthProjection
 import com.example.features.map.MapPerfTracker
@@ -30,6 +42,10 @@ import com.example.features.map.MapPopNode
 import com.example.features.map.MapViewModel
 import com.example.features.map.PopCoordinateQuality
 import com.example.features.map.WorldAtlasData
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -55,6 +71,77 @@ class PingEngineUnitTest {
     flag = "🇩🇪",
     relays = listOf(SdrRelay(ip = "155.133.248.34", port = 27015))
   )
+
+  private class FakeValveSdrBridge(
+    override val isAvailable: Boolean = true,
+    override val unavailableReason: String = "Fake unavailable",
+    var status: RelayNetworkAvailability = RelayNetworkAvailability.CURRENT,
+    var upToDate: Boolean = true,
+    var inProgress: Boolean = false,
+    var pops: List<String> = listOf("dxb", "fra", "iad", "mad"),
+    var directPings: Map<String, Int> = emptyMap(),
+    var relayedPings: Map<String, RelayedPingSample> = emptyMap(),
+    var throwOnInit: Throwable? = null,
+    var throwOnDirectPing: Throwable? = null
+  ) : ValveSdrNativeBridge {
+    val initCalls = AtomicInteger(0)
+    var shutdownCalled = false
+
+    override fun initRelayNetworkAccess() {
+      initCalls.incrementAndGet()
+      throwOnInit?.let { throw it }
+    }
+
+    override fun getRelayNetworkStatus(): RelayNetworkAvailability = status
+    override fun checkPingDataUpToDate(maxAgeSeconds: Float): Boolean = upToDate
+    override fun isPingMeasurementInProgress(): Boolean = inProgress
+    override fun getPopCount(): Int = pops.size
+    override fun getPopList(): List<String> = pops
+    override fun getDirectPingToPop(popId: String): Int {
+      throwOnDirectPing?.let { throw it }
+      return directPings[popId] ?: ValveSdrConstants.PING_UNKNOWN
+    }
+
+    override fun getPingToDataCenter(popId: String): RelayedPingSample =
+      relayedPings[popId] ?: RelayedPingSample(ValveSdrConstants.PING_UNKNOWN, null)
+
+    override fun shutdown() {
+      shutdownCalled = true
+    }
+  }
+
+  private fun fakeProvider(
+    available: Boolean = true,
+    supportedTypes: Set<MeasurementType> = setOf(MeasurementType.DIRECT_POP_RTT),
+    onMeasure: suspend (SdrPop, Long) -> MeasurementResult
+  ): PopMeasurementProvider = object : PopMeasurementProvider {
+    override val capability = MeasurementCapability(
+      available = available,
+      supportedTypes = if (available) supportedTypes else emptySet(),
+      status = if (available) MeasurementState.SUCCESS else MeasurementState.UNAVAILABLE,
+      reason = if (available) "Fake ready" else "Fake unavailable"
+    )
+
+    override suspend fun initialize(): MeasurementState =
+      if (available) MeasurementState.SUCCESS else MeasurementState.UNAVAILABLE
+
+    override suspend fun getRelayNetworkStatus(): RelayNetworkAvailability =
+      if (available) RelayNetworkAvailability.CURRENT else RelayNetworkAvailability.CANNOT_TRY
+
+    override suspend fun isPingDataUpToDate(maxAgeSeconds: Float): Boolean = available
+    override suspend fun isMeasurementInProgress(): Boolean = false
+
+    override suspend fun measureDirectPopRtt(popId: String, nowMillis: Long): MeasurementResult =
+      onMeasure(samplePop(popId), nowMillis)
+
+    override suspend fun measureRelayedDataCenterRtt(popId: String, nowMillis: Long): MeasurementResult =
+      onMeasure(samplePop(popId), nowMillis)
+
+    override suspend fun measurePop(pop: SdrPop, nowMillis: Long): MeasurementResult =
+      onMeasure(pop, nowMillis)
+
+    override fun shutdown() = Unit
+  }
 
   @Test
   fun `SdrPopMapper parses Steam GetSDRConfig JSON and excludes partner POPs like Alibaba Cloud Beijing`() {
@@ -166,8 +253,9 @@ class PingEngineUnitTest {
     assertFalse(pops.any { it.id == "bjs" || it.id == "broken_pop" })
   }
 
+  @Suppress("DEPRECATION")
   @Test
-  fun `RealUdpProber sends valid Source Engine A2S_INFO payload`() {
+  fun `LegacyExperimentalUdpProber retains valid A2S_INFO query payload isolated from SDR pipeline`() {
     val expected = byteArrayOf(
       0xFF.toByte(),
       0xFF.toByte(),
@@ -176,100 +264,126 @@ class PingEngineUnitTest {
       0x54.toByte()
     ) + "Source Engine Query\u0000".toByteArray(Charsets.US_ASCII)
 
-    assertArrayEquals(expected, RealUdpProber.A2S_INFO_PAYLOAD)
-    assertEquals(25, RealUdpProber.A2S_INFO_PAYLOAD.size)
+    assertArrayEquals(expected, LegacyExperimentalUdpProber.A2S_INFO_PAYLOAD)
+    assertEquals(25, LegacyExperimentalUdpProber.A2S_INFO_PAYLOAD.size)
   }
 
   @Test
-  fun `probePop averages 3 UDP samples and calculates jitter`() = runTest {
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val responses = ArrayDeque(listOf(30, 42, 36))
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
-        responses.removeFirstOrNull()
-    }
+  fun `default ValveSdrMeasurementProvider reports honest UNAVAILABLE without fabricated metrics`() = runTest {
+    val provider = ValveSdrMeasurementProvider()
+    assertFalse(provider.capability.available)
+    assertEquals(MeasurementState.UNAVAILABLE, provider.capability.status)
 
+    val result = provider.measureDirectPopRtt("fra", nowMillis = 1234L)
+    assertEquals(MeasurementType.UNAVAILABLE, result.type)
+    assertEquals(MeasurementSource.NONE, result.source)
+    assertEquals(MeasurementState.UNAVAILABLE, result.state)
+    assertNull(result.rttMs)
+    assertNull(result.jitterMs)
+    assertNull(result.packetLossPercent)
+    assertNull(result.stabilityScore)
+    assertEquals(MeasurementConfidence.NONE, result.confidence)
+  }
+
+  @Test
+  fun `ValveSdrMeasurementProvider initializes single-flight and distinguishes direct vs relayed RTT`() = runTest {
+    val bridge = FakeValveSdrBridge(
+      directPings = mapOf("fra" to 48, "dxb" to 22),
+      relayedPings = mapOf("iad" to RelayedPingSample(rttMs = 112, viaRelayPopId = "lhr"))
+    )
+    val provider = ValveSdrMeasurementProvider(bridge = bridge)
+
+    val initResults = List(6) { async { provider.initialize() } }.awaitAll()
+    assertTrue(initResults.all { it == MeasurementState.SUCCESS })
+    assertEquals(1, bridge.initCalls.get())
+
+    val direct = provider.measureDirectPopRtt("FRA", nowMillis = 5000L)
+    assertEquals("fra", direct.popId)
+    assertEquals(MeasurementType.DIRECT_POP_RTT, direct.type)
+    assertEquals(MeasurementState.SUCCESS, direct.state)
+    assertEquals(48, direct.rttMs)
+    assertNull(direct.viaRelayPopId)
+    assertNull(direct.jitterMs)
+    assertNull(direct.packetLossPercent)
+    assertNull(direct.stabilityScore)
+    assertEquals(MeasurementConfidence.HIGH, direct.confidence)
+
+    val relayed = provider.measureRelayedDataCenterRtt("iad", nowMillis = 5000L)
+    assertEquals(MeasurementType.RELAYED_DATACENTER_RTT, relayed.type)
+    assertEquals(MeasurementState.SUCCESS, relayed.state)
+    assertEquals(112, relayed.rttMs)
+    assertEquals("lhr", relayed.viaRelayPopId)
+    assertNull(relayed.jitterMs)
+    assertNull(relayed.packetLossPercent)
+    assertNull(relayed.stabilityScore)
+  }
+
+  @Test
+  fun `ValveSdrMeasurementProvider handles sentinels, init states, stale data, unknown POP, and invalid POP ID`() = runTest {
+    // 1. Sentinel -1, -2, and unexpected negative -99
+    val sentinelBridge = FakeValveSdrBridge(
+      directPings = mapOf("fra" to -1, "dxb" to -2, "iad" to -99)
+    )
+    val sentinelProvider = ValveSdrMeasurementProvider(sentinelBridge)
+    assertEquals(MeasurementState.FAILED, sentinelProvider.measureDirectPopRtt("fra").state)
+    assertNull(sentinelProvider.measureDirectPopRtt("fra").rttMs)
+    assertEquals(MeasurementState.INITIALIZING, sentinelProvider.measureDirectPopRtt("dxb").state)
+    assertNull(sentinelProvider.measureDirectPopRtt("dxb").rttMs)
+    assertEquals(MeasurementState.FAILED, sentinelProvider.measureDirectPopRtt("iad").state)
+    assertNull(sentinelProvider.measureDirectPopRtt("iad").rttMs)
+
+    // 2. Invalid POP format and unknown POP
+    assertEquals(MeasurementState.INVALID_POP, sentinelProvider.measureDirectPopRtt("bad!pop").state)
+    assertEquals(MeasurementState.UNKNOWN_POP, sentinelProvider.measureDirectPopRtt("xyz").state)
+
+    // 3. Init failure
+    val failedBridge = FakeValveSdrBridge(throwOnInit = IllegalStateException("SDK init boom"))
+    assertEquals(MeasurementState.FAILED, ValveSdrMeasurementProvider(failedBridge).measureDirectPopRtt("fra").state)
+
+    // 4. Measurement in progress
+    val busyBridge = FakeValveSdrBridge(status = RelayNetworkAvailability.ATTEMPTING, inProgress = true)
+    assertEquals(MeasurementState.INITIALIZING, ValveSdrMeasurementProvider(busyBridge).measureDirectPopRtt("fra").state)
+
+    // 5. Stale ping data
+    val staleBridge = FakeValveSdrBridge(upToDate = false, inProgress = false)
+    assertEquals(MeasurementState.STALE, ValveSdrMeasurementProvider(staleBridge).measureDirectPopRtt("fra").state)
+  }
+
+  @Test
+  fun `ValveSdrMeasurementProvider propagates CancellationException`() = runTest {
+    val bridge = FakeValveSdrBridge(throwOnDirectPing = CancellationException("cancelled"))
+    val provider = ValveSdrMeasurementProvider(bridge)
+    var caught = false
+    try {
+      provider.measureDirectPopRtt("fra")
+    } catch (_: CancellationException) {
+      caught = true
+    }
+    assertTrue("Expected CancellationException to propagate", caught)
+  }
+
+  @Test
+  fun `scanAll emits ProviderUnavailable when no valid measurement provider is available`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
     val engine = PingEngine(
-      prober = fakeProber,
-      ioDispatcher = dispatcher,
-      samplesPerPop = 3
+      measurementProvider = ValveSdrMeasurementProvider(),
+      ioDispatcher = dispatcher
     )
-
-    val result = engine.probePop(samplePop(), nowMillis = 1000L)
-    assertEquals("155.133.248.34", result.testedIp)
-    assertEquals(27015, result.testedPort)
-    assertEquals(36, result.avgPingMs)
-    assertEquals(9, result.jitterMs)
-    assertEquals(0, result.packetLossPercent)
-    assertEquals(PingStatus.OPTIMAL, result.status)
-    assertTrue(result.stabilityScore in 70..100)
+    val events = engine.scanAll(listOf(samplePop("dxb"), samplePop("fra"))).toList()
+    assertEquals(1, events.size)
+    assertTrue(events.first() is ScanEvent.ProviderUnavailable)
   }
 
   @Test
-  fun `probePop falls back to backup relay when primary relay times out`() = runTest {
+  fun `scanAll emits completed events for every SDR POP when provider is available`() = runTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
-    val popWithBackup = samplePop().copy(
-      relays = listOf(
-        SdrRelay("155.133.248.34", 27015),
-        SdrRelay("155.133.248.35", 27020)
-      )
+    val bridge = FakeValveSdrBridge(
+      directPings = mapOf("dxb" to 28, "fra" to 64, "iad" to 120)
     )
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
-        if (ip == "155.133.248.35") 45 else null
-    }
-
-    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
-    val result = engine.probePop(popWithBackup, nowMillis = 1000L)
-
-    assertEquals("155.133.248.35", result.testedIp)
-    assertEquals(27020, result.testedPort)
-    assertEquals(45, result.avgPingMs)
-    assertEquals(0, result.packetLossPercent)
-    assertEquals(PingStatus.GOOD, result.status)
-  }
-
-  @Test
-  fun `probePop handles partial packet loss`() = runTest {
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val responses = ArrayDeque(listOf(100, null, 140))
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
-        responses.removeFirstOrNull()
-    }
-
-    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
-    val result = engine.probePop(samplePop())
-
-    assertEquals(120, result.avgPingMs)
-    assertEquals(33, result.packetLossPercent)
-    assertEquals(PingStatus.FAIR, result.status)
-  }
-
-  @Test
-  fun `probePop returns OFFLINE when all 3 UDP samples time out`() = runTest {
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? = null
-    }
-
-    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
-    val result = engine.probePop(samplePop())
-
-    assertNull(result.avgPingMs)
-    assertEquals(100, result.packetLossPercent)
-    assertEquals(PingStatus.OFFLINE, result.status)
-    assertEquals(0, result.stabilityScore)
-  }
-
-  @Test
-  fun `scanAll emits completed events for every SDR POP`() = runTest {
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int = 52
-    }
-
-    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
+    val engine = PingEngine(
+      measurementProvider = ValveSdrMeasurementProvider(bridge),
+      ioDispatcher = dispatcher
+    )
     val pops = listOf(samplePop("dxb"), samplePop("fra"), samplePop("iad"))
     val events = engine.scanAll(pops).toList()
 
@@ -277,6 +391,356 @@ class PingEngineUnitTest {
     assertEquals(3, completedEvents.size)
     assertEquals(setOf("dxb", "fra", "iad"), completedEvents.map { it.pop.id }.toSet())
     assertEquals(3, completedEvents.maxOf { it.completedCount })
+    assertTrue(completedEvents.all { it.result.hasValidRtt })
+    assertTrue(completedEvents.all { it.result.jitterMs == null && it.result.packetLossPercent == null && it.result.stabilityScore == null })
+  }
+
+  @Test
+  fun `runLiveStressTest returns honest UNAVAILABLE with null metrics when provider unavailable`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val engine = PingEngine(
+      measurementProvider = ValveSdrMeasurementProvider(),
+      ioDispatcher = dispatcher
+    )
+    val states = engine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
+    assertEquals(1, states.size)
+    val only = states.single()
+    assertFalse(only.isRunning)
+    assertFalse(only.isCompleted)
+    assertEquals(MeasurementState.UNAVAILABLE, only.availabilityState)
+    assertNull(only.avgPingMs)
+    assertNull(only.jitterMs)
+    assertNull(only.packetLossPercent)
+    assertNull(only.spikeCount)
+    assertNull(only.stabilityScore)
+  }
+
+  @Test
+  fun `runLiveStressTest detects latency spikes, packet loss, and P95 latency with fake provider`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+    val responses = ArrayDeque<Int?>(listOf(40, 42, 110, null, 41))
+    val provider = fakeProvider { pop, now ->
+      val rtt = responses.removeFirstOrNull()
+      if (rtt != null) {
+        MeasurementResult(
+          popId = pop.id,
+          type = MeasurementType.DIRECT_POP_RTT,
+          source = MeasurementSource.VALVE_SDR_NATIVE,
+          state = MeasurementState.SUCCESS,
+          rttMs = rtt,
+          sampleCount = 1,
+          confidence = MeasurementConfidence.HIGH,
+          timestampMillis = now
+        )
+      } else {
+        MeasurementResult(
+          popId = pop.id,
+          type = MeasurementType.DIRECT_POP_RTT,
+          source = MeasurementSource.VALVE_SDR_NATIVE,
+          state = MeasurementState.FAILED,
+          rttMs = null,
+          confidence = MeasurementConfidence.NONE,
+          timestampMillis = now
+        )
+      }
+    }
+    val engine = PingEngine(measurementProvider = provider, ioDispatcher = dispatcher)
+    val states = engine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
+
+    val finalState = states.last()
+    assertTrue(finalState.isCompleted)
+    assertFalse(finalState.isRunning)
+    assertEquals(5, finalState.samples.size)
+    assertEquals(40, finalState.minPingMs)
+    assertEquals(110, finalState.maxPingMs)
+    assertEquals(110, finalState.p95PingMs)
+    assertEquals(20, finalState.packetLossPercent)
+    assertEquals(1, finalState.spikeCount)
+  }
+
+  @Test
+  fun `calculateJitter returns null for fewer than 2 samples`() {
+    assertNull(PingEngine.calculateJitter(emptyList()))
+    assertNull(PingEngine.calculateJitter(listOf(42)))
+    assertEquals(9, PingEngine.calculateJitter(listOf(30, 42, 36)))
+  }
+
+  @Test
+  fun `calculateStabilityScore returns null when jitter or loss missing and 100 for zero jitter and loss`() {
+    assertNull(PingEngine.calculateStabilityScore(jitterMs = null, packetLossPercent = 0))
+    assertNull(PingEngine.calculateStabilityScore(jitterMs = 3, packetLossPercent = null))
+    assertNull(PingEngine.calculateStabilityScore(jitterMs = null, packetLossPercent = null))
+
+    val zeroJitter = PingEngine.calculateStabilityScore(jitterMs = 0, packetLossPercent = 0)!!
+    val lowJitter = PingEngine.calculateStabilityScore(jitterMs = 1, packetLossPercent = 0)!!
+    val mildJitter = PingEngine.calculateStabilityScore(jitterMs = 8, packetLossPercent = 0)!!
+    val moderate13ms = PingEngine.calculateStabilityScore(jitterMs = 13, packetLossPercent = 0)!!
+    val high25ms = PingEngine.calculateStabilityScore(jitterMs = 25, packetLossPercent = 0)!!
+    val extreme35ms = PingEngine.calculateStabilityScore(jitterMs = 35, packetLossPercent = 0)!!
+    val withLoss = PingEngine.calculateStabilityScore(jitterMs = 2, packetLossPercent = 33)!!
+
+    assertEquals(100, zeroJitter)
+    assertTrue("Expected 95+ for 1ms jitter, got $lowJitter", lowJitter >= 95)
+    assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 82..94)
+    assertTrue("Expected 70-80 for 13ms jitter, got $moderate13ms", moderate13ms in 70..80)
+    assertTrue("Expected >= 50 for 25ms jitter, got $high25ms", high25ms in 50..68)
+    assertTrue("Expected < 50 for 35ms extreme jitter, got $extreme35ms", extreme35ms < 50)
+    assertTrue("Expected <= 50 for 33% packet loss, got $withLoss", withLoss <= 50)
+  }
+
+  @Test
+  fun `RouteComparisonCalculator rejects incompatible types and legacy snapshots`() {
+    val directSnap = RouteSnapshot(
+      id = 1L,
+      tagName = "Wi-Fi",
+      preset = RouteTagPreset.WIFI,
+      createdAtMillis = 1000L,
+      bestPopId = "dxb",
+      bestPopTitle = "Dubai",
+      bestPopTitleFa = "دبی",
+      bestPopFlag = "🇦🇪",
+      bestPingMs = 45,
+      avgTop5PingMs = 60,
+      reachableCount = 1,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 45, null, null, null, MeasurementType.DIRECT_POP_RTT, null, false)
+      ),
+      measurementType = MeasurementType.DIRECT_POP_RTT,
+      isLegacy = false
+    )
+    val relayedSnap = directSnap.copy(
+      id = 2L,
+      tagName = "VPN",
+      measurementType = MeasurementType.RELAYED_DATACENTER_RTT,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 60, null, null, null, MeasurementType.RELAYED_DATACENTER_RTT, "fra", false)
+      )
+    )
+    val legacySnap = directSnap.copy(
+      id = 3L,
+      tagName = "Old Scan",
+      measurementType = MeasurementType.LEGACY_EXPERIMENTAL_A2S,
+      isLegacy = true
+    )
+
+    assertEquals(ComparisonWinner.INCOMPATIBLE, RouteComparisonCalculator.compare(directSnap, relayedSnap).winner)
+    assertEquals(ComparisonWinner.INCOMPATIBLE, RouteComparisonCalculator.compare(directSnap, legacySnap).winner)
+    val emptyPingSnap = directSnap.copy(id = 4L, bestPingMs = null, avgTop5PingMs = null)
+    assertEquals(ComparisonWinner.INSUFFICIENT_DATA, RouteComparisonCalculator.compare(directSnap, emptyPingSnap).winner)
+  }
+
+  @Test
+  fun `RouteComparisonCalculator identifies faster route for compatible non-legacy snapshots`() {
+    val baseline = RouteSnapshot(
+      id = 1L,
+      tagName = "Irancell",
+      preset = RouteTagPreset.IRANCELL,
+      createdAtMillis = 1000L,
+      bestPopId = "dxb",
+      bestPopTitle = "Dubai (UAE)",
+      bestPopTitleFa = "دبی",
+      bestPopFlag = "🇦🇪",
+      bestPingMs = 80,
+      avgTop5PingMs = 95,
+      reachableCount = 2,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 80, 4, 0, 94, MeasurementType.DIRECT_POP_RTT),
+        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 110, 8, 0, 88, MeasurementType.DIRECT_POP_RTT)
+      ),
+      measurementType = MeasurementType.DIRECT_POP_RTT,
+      isLegacy = false
+    )
+    val candidate = RouteSnapshot(
+      id = 2L,
+      tagName = "Wi-Fi Fiber",
+      preset = RouteTagPreset.WIFI,
+      createdAtMillis = 2000L,
+      bestPopId = "dxb",
+      bestPopTitle = "Dubai (UAE)",
+      bestPopTitleFa = "دبی",
+      bestPopFlag = "🇦🇪",
+      bestPingMs = 45,
+      avgTop5PingMs = 62,
+      reachableCount = 2,
+      metrics = listOf(
+        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 45, 2, 0, 98, MeasurementType.DIRECT_POP_RTT),
+        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 79, 3, 0, 96, MeasurementType.DIRECT_POP_RTT)
+      ),
+      measurementType = MeasurementType.DIRECT_POP_RTT,
+      isLegacy = false
+    )
+
+    val summary = RouteComparisonCalculator.compare(baseline, candidate)
+    assertEquals(ComparisonWinner.CANDIDATE, summary.winner)
+    assertEquals(-35, summary.bestPingDeltaMs)
+    assertEquals(-33, summary.top5DeltaMs)
+    val dxbDelta = summary.popDeltas.first { it.popId == "dxb" }
+    assertEquals(-35, dxbDelta.pingDeltaMs)
+  }
+
+  @Test
+  fun `SmartServerAdvisor prefers stable POP in matching hour window and respects null metrics`() {
+    val now = 1_700_000_000_000L
+    val fra = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult(
+        popId = "fra", testedIp = "1.1.1.1", testedPort = 27015, avgPingMs = 75,
+        jitterMs = 2, packetLossPercent = 0, status = PingStatus.GOOD, stabilityScore = 98,
+        lastTestedAt = now,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
+      )
+    )
+    val dxb = SdrPopWithPing(
+      pop = samplePop("dxb"),
+      pingResult = PingResult(
+        popId = "dxb", testedIp = "2.2.2.2", testedPort = 27015, avgPingMs = 55,
+        jitterMs = 25, packetLossPercent = 33, status = PingStatus.GOOD, stabilityScore = 35,
+        lastTestedAt = now,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
+      )
+    )
+
+    val history = listOf(
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 60_000L, pingMs = 74, jitterMs = 2, packetLossPercent = 0,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.HIGH.name,
+        isLegacy = false
+      ),
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 120_000L, pingMs = 76, jitterMs = 3, packetLossPercent = 0,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.HIGH.name,
+        isLegacy = false
+      ),
+      PingHistoryEntity(
+        popId = "dxb", timestampMillis = now - 60_000L, pingMs = 55, jitterMs = 26, packetLossPercent = 33,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.HIGH.name,
+        isLegacy = false
+      ),
+      PingHistoryEntity(
+        popId = "dxb", timestampMillis = now - 120_000L, pingMs = 60, jitterMs = 24, packetLossPercent = 33,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.HIGH.name,
+        isLegacy = false
+      )
+    )
+
+    val outcome = SmartServerAdvisor.recommendOutcome(listOf(dxb, fra), history, nowMillis = now)
+    assertTrue(outcome is RecommendationOutcome.Available)
+    val rec = (outcome as RecommendationOutcome.Available).recommendation
+    assertEquals("fra", rec.pop.pop.id)
+    assertTrue(rec.usedHourWindow)
+    assertEquals(3, rec.sampleCount)
+  }
+
+  @Test
+  fun `SmartServerAdvisor enforces legacy exclusion, freshness, minimum samples, and type compatibility`() {
+    val now = 1_700_000_000_000L
+    val legacyPop = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult(
+        popId = "fra", testedIp = "1.1.1.1", testedPort = 27015, avgPingMs = 30,
+        jitterMs = 1, packetLossPercent = 0, status = PingStatus.STALE, stabilityScore = 99,
+        lastTestedAt = now,
+        measurementType = MeasurementType.LEGACY_EXPERIMENTAL_A2S,
+        measurementSource = MeasurementSource.LEGACY_A2S_EXPERIMENTAL,
+        measurementState = MeasurementState.STALE,
+        confidence = MeasurementConfidence.NONE,
+        isLegacy = true
+      )
+    )
+    assertTrue(SmartServerAdvisor.recommendOutcome(listOf(legacyPop), emptyList(), nowMillis = now) is RecommendationOutcome.Unavailable)
+
+    val stalePop = legacyPop.copy(
+      pingResult = legacyPop.pingResult!!.copy(
+        status = PingStatus.OPTIMAL,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false,
+        lastTestedAt = now - 60L * 60L * 1000L
+      )
+    )
+    assertTrue(SmartServerAdvisor.recommendOutcome(listOf(stalePop), emptyList(), nowMillis = now) is RecommendationOutcome.Unavailable)
+
+    val directPop = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult(
+        popId = "fra", testedIp = "1.1.1.1", testedPort = 27015, avgPingMs = 45,
+        jitterMs = null, packetLossPercent = null, status = PingStatus.GOOD, stabilityScore = null,
+        lastTestedAt = now,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
+      )
+    )
+    val relayedPop = SdrPopWithPing(
+      pop = samplePop("iad"),
+      pingResult = PingResult(
+        popId = "iad", testedIp = "2.2.2.2", testedPort = 27015, avgPingMs = 110,
+        jitterMs = null, packetLossPercent = null, status = PingStatus.FAIR, stabilityScore = null,
+        lastTestedAt = now,
+        measurementType = MeasurementType.RELAYED_DATACENTER_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        viaRelayPopId = "lhr",
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
+      )
+    )
+
+    // Incompatible mixed live types
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(listOf(directPop, relayedPop), emptyList(), nowMillis = now)
+        is RecommendationOutcome.IncompatibleData
+    )
+
+    // Insufficient samples (only 1 sample)
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(listOf(directPop), emptyList(), nowMillis = now)
+        is RecommendationOutcome.InsufficientData
+    )
+
+    // Valid relayed recommendation keeps null stability score
+    val relayedHistory = listOf(
+      PingHistoryEntity(
+        popId = "iad", timestampMillis = now - 60_000L, pingMs = 112,
+        jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.RELAYED_DATACENTER_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        viaRelayPopId = "lhr",
+        confidence = MeasurementConfidence.HIGH.name,
+        isLegacy = false
+      )
+    )
+    val relOutcome = SmartServerAdvisor.recommendOutcome(listOf(relayedPop), relayedHistory, nowMillis = now)
+    assertTrue(relOutcome is RecommendationOutcome.Available)
+    val relRec = (relOutcome as RecommendationOutcome.Available).recommendation
+    assertEquals(MeasurementType.RELAYED_DATACENTER_RTT, relRec.measurementType)
+    assertEquals("lhr", relRec.viaRelayPopId)
+    assertNull(relRec.hourlyStabilityScore)
   }
 
   @Test
@@ -338,27 +802,6 @@ class PingEngineUnitTest {
   }
 
   @Test
-  fun `calculateStabilityScore gives 100 for 0ms jitter, 70-80 for 13ms jitter and only drops below 50 on loss or extreme jitter`() {
-    val zeroJitter = PingEngine.calculateStabilityScore(avgPingMs = 90, jitterMs = 0, packetLossPercent = 0)
-    val lowJitterLowPing = PingEngine.calculateStabilityScore(avgPingMs = 35, jitterMs = 1, packetLossPercent = 0)
-    val lowJitterHighPing = PingEngine.calculateStabilityScore(avgPingMs = 280, jitterMs = 2, packetLossPercent = 0)
-    val mildJitter = PingEngine.calculateStabilityScore(avgPingMs = 120, jitterMs = 8, packetLossPercent = 0)
-    val moderate13ms = PingEngine.calculateStabilityScore(avgPingMs = 89, jitterMs = 13, packetLossPercent = 0)
-    val high25ms = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 25, packetLossPercent = 0)
-    val extreme35ms = PingEngine.calculateStabilityScore(avgPingMs = 80, jitterMs = 35, packetLossPercent = 0)
-    val withLoss = PingEngine.calculateStabilityScore(avgPingMs = 50, jitterMs = 2, packetLossPercent = 33)
-
-    assertEquals(100, zeroJitter)
-    assertTrue("Expected 95+ for 1ms jitter, got $lowJitterLowPing", lowJitterLowPing >= 95)
-    assertTrue("Expected 90+ for 2ms jitter even at 280ms ping, got $lowJitterHighPing", lowJitterHighPing >= 90)
-    assertTrue("Expected mild drop for 8ms jitter, got $mildJitter", mildJitter in 82..94)
-    assertTrue("Expected 70-80 for 13ms jitter, got $moderate13ms", moderate13ms in 70..80)
-    assertTrue("Expected >= 50 for 25ms jitter, got $high25ms", high25ms in 50..68)
-    assertTrue("Expected < 50 for 35ms extreme jitter, got $extreme35ms", extreme35ms < 50)
-    assertTrue("Expected <= 50 for 33% packet loss, got $withLoss", withLoss <= 50)
-  }
-
-  @Test
   fun `EqualEarthProjection projects origin symmetry and valid normalized bounds`() {
     val (rx0, ry0) = EqualEarthProjection.projectRaw(0.0, 0.0)
     assertEquals(0.0, rx0, 1e-9)
@@ -368,13 +811,11 @@ class PingEngineUnitTest {
     assertEquals(0.5f, nx0, 1e-4f)
     assertEquals(0.5f, ny0, 1e-4f)
 
-    // Antisymmetry check
     val (nxPos, nyPos) = EqualEarthProjection.projectRaw(32.0, 53.0)
     val (nxNeg, nyNeg) = EqualEarthProjection.projectRaw(-32.0, -53.0)
     assertEquals(nxPos, -nxNeg, 1e-9)
     assertEquals(nyPos, -nyNeg, 1e-9)
 
-    // Extreme poles and antimeridian stay inside [0, 1]
     listOf(-90.0 to -180.0, 90.0 to 180.0, 32.0 to 53.0, -33.86 to 151.2).forEach { (lat, lon) ->
       val (nx, ny) = EqualEarthProjection.projectNormalized(lat, lon)
       assertTrue(nx in 0f..1f)
@@ -507,125 +948,6 @@ class PingEngineUnitTest {
     val selected = DisplayRefreshRateSelector.selectBestMode(active, supported)
     assertEquals(3, selected?.modeId)
     assertEquals(120f, selected?.refreshRate ?: 0f, 0.01f)
-  }
-
-  @Test
-  fun `runLiveStressTest detects latency spikes, packet loss, and P95 latency`() = runTest {
-    val dispatcher = StandardTestDispatcher(testScheduler)
-    val responses = ArrayDeque(listOf(40, 42, 110, null, 41))
-    val fakeProber = object : UdpProber {
-      override suspend fun probeUdpOnce(ip: String, port: Int, timeoutMs: Int): Int? =
-        responses.removeFirstOrNull()
-    }
-    val engine = PingEngine(prober = fakeProber, ioDispatcher = dispatcher)
-    val states = engine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
-
-    val finalState = states.last()
-    assertTrue(finalState.isCompleted)
-    assertFalse(finalState.isRunning)
-    assertEquals(5, finalState.samples.size)
-    assertEquals(40, finalState.minPingMs)
-    assertEquals(110, finalState.maxPingMs)
-    assertEquals(110, finalState.p95PingMs)
-    assertEquals(20, finalState.packetLossPercent)
-    assertEquals(2, finalState.spikeCount)
-  }
-
-  @Test
-  fun `RouteComparisonCalculator identifies faster route and computes per-POP deltas`() {
-    val baseline = RouteSnapshot(
-      id = 1L,
-      tagName = "Irancell",
-      preset = RouteTagPreset.IRANCELL,
-      createdAtMillis = 1000L,
-      bestPopId = "dxb",
-      bestPopTitle = "Dubai (UAE)",
-      bestPopTitleFa = "دبی",
-      bestPopFlag = "🇦🇪",
-      bestPingMs = 80,
-      avgTop5PingMs = 95,
-      reachableCount = 2,
-      metrics = listOf(
-        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 80, 4, 0, 94),
-        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 110, 8, 0, 88)
-      )
-    )
-    val candidate = RouteSnapshot(
-      id = 2L,
-      tagName = "Wi-Fi Fiber",
-      preset = RouteTagPreset.WIFI,
-      createdAtMillis = 2000L,
-      bestPopId = "dxb",
-      bestPopTitle = "Dubai (UAE)",
-      bestPopTitleFa = "دبی",
-      bestPopFlag = "🇦🇪",
-      bestPingMs = 45,
-      avgTop5PingMs = 62,
-      reachableCount = 2,
-      metrics = listOf(
-        RoutePopMetric("dxb", "Dubai", "دبی", "🇦🇪", 45, 2, 0, 98),
-        RoutePopMetric("fra", "Frankfurt", "فرانکفورت", "🇩🇪", 79, 3, 0, 96)
-      )
-    )
-
-    val summary = RouteComparisonCalculator.compare(baseline, candidate)
-    assertEquals(ComparisonWinner.CANDIDATE, summary.winner)
-    assertEquals(-35, summary.bestPingDeltaMs)
-    assertEquals(-33, summary.top5DeltaMs)
-    val dxbDelta = summary.popDeltas.first { it.popId == "dxb" }
-    assertEquals(-35, dxbDelta.pingDeltaMs)
-  }
-
-  @Test
-  fun `SmartServerAdvisor prefers stable POP in matching hour window over unstable POP`() {
-    val now = 1_700_000_000_000L
-    val fra = SdrPopWithPing(
-      pop = samplePop("fra"),
-      pingResult = PingResult("fra", "1.1.1.1", 27015, 75, 2, 0, PingStatus.GOOD, 98, now)
-    )
-    val dxb = SdrPopWithPing(
-      pop = samplePop("dxb"),
-      pingResult = PingResult("dxb", "2.2.2.2", 27015, 55, 25, 33, PingStatus.GOOD, 35, now)
-    )
-
-    val history = listOf(
-      PingHistoryEntity(popId = "fra", timestampMillis = now - 60_000L, pingMs = 74, jitterMs = 2, packetLossPercent = 0),
-      PingHistoryEntity(popId = "fra", timestampMillis = now - 120_000L, pingMs = 76, jitterMs = 3, packetLossPercent = 0),
-      PingHistoryEntity(popId = "dxb", timestampMillis = now - 60_000L, pingMs = 55, jitterMs = 26, packetLossPercent = 33),
-      PingHistoryEntity(popId = "dxb", timestampMillis = now - 120_000L, pingMs = 60, jitterMs = 24, packetLossPercent = 33)
-    )
-
-    val rec = SmartServerAdvisor.recommend(listOf(dxb, fra), history, nowMillis = now)
-    assertNotNull(rec)
-    assertEquals("fra", rec!!.pop.pop.id)
-    assertTrue(rec.usedHourWindow)
-    assertEquals(2, rec.sampleCount)
-  }
-
-  @Test
-  fun `SmartServerAdvisor prefers fast live POP over slower unstable POP despite older history noise`() {
-    val now = 1_700_000_000_000L
-    val fra = SdrPopWithPing(
-      pop = samplePop("fra"),
-      pingResult = PingResult("fra", "1.1.1.1", 27015, 86, 3, 0, PingStatus.FAIR, 96, now)
-    )
-    val mad = SdrPopWithPing(
-      pop = samplePop("mad"),
-      pingResult = PingResult("mad", "2.2.2.2", 27015, 129, 22, 33, PingStatus.HIGH, 18, now)
-    )
-
-    val history = listOf(
-      PingHistoryEntity(popId = "fra", timestampMillis = now - 120_000L, pingMs = 118, jitterMs = 59, packetLossPercent = 67),
-      PingHistoryEntity(popId = "fra", timestampMillis = now - 30_000L, pingMs = 86, jitterMs = 3, packetLossPercent = 0),
-      PingHistoryEntity(popId = "mad", timestampMillis = now - 120_000L, pingMs = 130, jitterMs = 20, packetLossPercent = 33),
-      PingHistoryEntity(popId = "mad", timestampMillis = now - 60_000L, pingMs = 128, jitterMs = 22, packetLossPercent = 33),
-      PingHistoryEntity(popId = "mad", timestampMillis = now - 30_000L, pingMs = 129, jitterMs = 22, packetLossPercent = 33)
-    )
-
-    val rec = SmartServerAdvisor.recommend(listOf(mad, fra), history, nowMillis = now)
-    assertNotNull(rec)
-    assertEquals("fra", rec!!.pop.pop.id)
-    assertTrue(rec.expectedPingMs < 105)
   }
 
   @Test

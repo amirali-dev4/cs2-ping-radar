@@ -15,12 +15,19 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.Continent
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementSource
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RecommendationOutcome
 import com.example.core.model.ScanProgress
 import com.example.core.model.SdrPop
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.SdrRelay
+import com.example.core.model.SmartRecommendation
 import com.example.core.model.UserPreferences
 import com.example.features.home.HomeScreen
 import com.example.features.radar.RadarUiState
@@ -64,7 +71,13 @@ class HomeScreenRobolectricTest {
         packetLossPercent = 0,
         status = PingStatus.OPTIMAL,
         stabilityScore = 95,
-        lastTestedAt = 1_700_000_000_000L
+        lastTestedAt = 1_700_000_000_000L,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        sampleCount = 3,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
       )
     ),
     SdrPopWithPing(
@@ -89,7 +102,13 @@ class HomeScreenRobolectricTest {
         packetLossPercent = 0,
         status = PingStatus.GOOD,
         stabilityScore = 88,
-        lastTestedAt = 1_700_000_000_000L
+        lastTestedAt = 1_700_000_000_000L,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        sampleCount = 3,
+        confidence = MeasurementConfidence.HIGH,
+        isLegacy = false
       )
     )
   )
@@ -101,6 +120,18 @@ class HomeScreenRobolectricTest {
     var isScanning by mutableStateOf(false)
     var observedDirection: LayoutDirection? = null
     var scanClicked = false
+
+    val recommendation = SmartRecommendation(
+      pop = samplePops.first(),
+      expectedPingMs = 28,
+      hourlyStabilityScore = 95,
+      sampleCount = 3,
+      targetHour = 14,
+      usedHourWindow = true,
+      deltaFrom24hMs = 0,
+      measurementType = MeasurementType.DIRECT_POP_RTT,
+      confidence = MeasurementConfidence.HIGH
+    )
 
     composeTestRule.setContent {
       ProvideAppLocale(appLanguage = activeLanguage) {
@@ -120,7 +151,15 @@ class HomeScreenRobolectricTest {
               filteredPops = persistentListOf(samplePops[0], samplePops[1]),
               bestPop = samplePops.first(),
               scanProgress = ScanProgress(isScanning = isScanning),
-              isInitialLoading = false
+              isInitialLoading = false,
+              smartRecommendation = recommendation,
+              recommendationOutcome = RecommendationOutcome.Available(recommendation),
+              measurementCapability = MeasurementCapability(
+                available = true,
+                supportedTypes = setOf(MeasurementType.DIRECT_POP_RTT),
+                status = MeasurementState.SUCCESS,
+                reason = "Test provider ready"
+              )
             ),
             onStartScan = {
               scanClicked = true
@@ -148,7 +187,7 @@ class HomeScreenRobolectricTest {
     composeTestRule.onNodeWithTag("smart_recommendation_card").assertDoesNotExist()
     composeTestRule.onNodeWithTag("sdr_info_banner").assertIsDisplayed()
     composeTestRule.onNodeWithTag("home_lazy_column")
-      .performScrollToNode(androidx.compose.ui.test.hasTestTag("pop_row_dxb"))
+      .performScrollToNode(hasTestTag("pop_row_dxb"))
     composeTestRule.onNodeWithTag("pop_row_dxb").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("start_ping_test_fab").performClick()
@@ -173,5 +212,54 @@ class HomeScreenRobolectricTest {
       .performScrollToNode(hasTestTag("best_pop_card"))
     composeTestRule.onNodeWithText("بهترین نقطه حضور (POP) برای شما").assertIsDisplayed()
     composeTestRule.onNodeWithText("شروع تست پینگ").assertIsDisplayed()
+  }
+
+  @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
+  @Test
+  fun `home screen renders honest UNAVAILABLE state without optimizer badge or fabricated pings`() {
+    val unmeasuredPop = SdrPopWithPing(
+      pop = samplePops.first().pop,
+      pingResult = null
+    )
+
+    composeTestRule.setContent {
+      ProvideAppLocale(appLanguage = AppLanguage.EN) {
+        CS2PingRadarTheme(darkTheme = true, isPersian = false) {
+          HomeScreen(
+            uiState = RadarUiState(
+              preferences = UserPreferences(
+                language = AppLanguage.EN,
+                themeMode = AppThemeMode.DARK,
+                onboardingCompleted = true
+              ),
+              allPops = persistentListOf(unmeasuredPop),
+              filteredPops = persistentListOf(unmeasuredPop),
+              bestPop = null,
+              isInitialLoading = false,
+              smartRecommendation = null,
+              recommendationOutcome = RecommendationOutcome.Unavailable("No provider"),
+              measurementCapability = MeasurementCapability(
+                available = false,
+                supportedTypes = emptySet(),
+                status = MeasurementState.UNAVAILABLE,
+                reason = "Steamworks SDK runtime required"
+              )
+            ),
+            onStartScan = {},
+            onRefreshSdrList = {},
+            onSelectContinent = {},
+            onSelectSortMode = {},
+            onSearchQueryChange = {},
+            onPopClick = {},
+            onOpenCompare = {},
+            onOpenSettings = {}
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Official SDR RTT Unavailable").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("ai_route_optimizer_badge", useUnmergedTree = true).assertDoesNotExist()
   }
 }

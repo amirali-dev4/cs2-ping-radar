@@ -6,33 +6,33 @@ import android.net.NetworkCapabilities
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.PortUnreachableException
 import java.net.SocketTimeoutException
 
 /**
- * Abstracts single-sample UDP relay probing for testability.
+ * EXPERIMENTAL / LEGACY ONLY — NOT VALID FOR VALVE SDR RELAY POPs.
+ *
+ * Background: Valve Steam Datagram Relay (SDR) IP:Port endpoints returned by
+ * `ISteamApps/GetSDRConfig/v1/?appid=730` are proprietary relay servers, NOT Source Engine
+ * dedicated game servers listening for `A2S_INFO`. Sending `A2S_INFO` packets to SDR relays
+ * produces timeouts or ICMP Port Unreachable errors, neither of which measures CS2 SDR latency.
+ *
+ * This class is strictly isolated from the primary radar scan pipeline, official Room history,
+ * and `SmartServerAdvisor`. ICMP `PortUnreachableException` and `ECONNREFUSED` are explicitly
+ * rejected and NEVER treated as valid RTT.
  */
-interface UdpProber {
+@Deprecated(
+  message = "A2S_INFO is invalid for Valve SDR relay endpoints. Use PopMeasurementProvider instead."
+)
+class LegacyExperimentalUdpProber {
+
   /**
-   * Sends a UDP Source Engine A2S_INFO query packet to [ip]:[port] using a DatagramSocket
-   * with [timeoutMs]. Returns round-trip latency in milliseconds (>= 1) on UDP reply or
-   * ICMP PortUnreachableException, or null on timeout/error.
+   * Sends a single Source Engine A2S_INFO query ONLY for an explicitly configured
+   * Source dedicated game server that implements the A2S protocol.
+   *
+   * Returns RTT in ms (>= 1) ONLY if an actual UDP reply payload is received.
+   * ICMP errors, timeouts, and socket exceptions always return `null`.
    */
-  suspend fun probeUdpOnce(
-    ip: String,
-    port: Int,
-    timeoutMs: Int
-  ): Int?
-}
-
-/**
- * Real Android UDP DatagramSocket prober targeting official Valve SDR relay IPs and Ports.
- * Sends a valid Source Engine A2S_INFO query payload with a 2-second timeout and measures
- * RTT from send to UDP response or ICMP PortUnreachableException.
- */
-class RealUdpProber : UdpProber {
-
-  override suspend fun probeUdpOnce(
+  fun probeGameServerA2sOnce(
     ip: String,
     port: Int,
     timeoutMs: Int
@@ -45,7 +45,7 @@ class RealUdpProber : UdpProber {
 
     var startNs = System.nanoTime()
     return try {
-      DatagramSocket().use { socket ->
+      val receivedLength = DatagramSocket().use { socket ->
         socket.soTimeout = timeoutMs
         socket.connect(address, port)
 
@@ -56,25 +56,14 @@ class RealUdpProber : UdpProber {
         startNs = System.nanoTime()
         socket.send(outPacket)
         socket.receive(inPacket)
+        inPacket.length
       }
-      elapsedMs(startNs)
-    } catch (_: PortUnreachableException) {
-      // Host/OS responded with ICMP Port Unreachable -> valid real network RTT measurement.
-      val ms = elapsedMs(startNs)
-      if (ms < timeoutMs) ms else null
-    } catch (e: java.net.SocketException) {
-      val isPortUnreachable = e.cause is PortUnreachableException ||
-        e.message?.contains("ECONNREFUSED", ignoreCase = true) == true ||
-        e.message?.contains("unreachable", ignoreCase = true) == true
-      if (isPortUnreachable) {
-        val ms = elapsedMs(startNs)
-        if (ms < timeoutMs) ms else null
-      } else {
-        null
-      }
+      // Require an actual non-empty UDP reply from the game server.
+      if (receivedLength > 0) elapsedMs(startNs) else null
     } catch (_: SocketTimeoutException) {
       null
     } catch (_: Exception) {
+      // Explicitly reject PortUnreachableException / ECONNREFUSED / ICMP errors.
       null
     }
   }

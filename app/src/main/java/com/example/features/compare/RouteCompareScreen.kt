@@ -59,6 +59,7 @@ import com.example.core.model.RouteSnapshot
 import com.example.core.model.RouteTagPreset
 import com.example.core.network.RouteComparisonCalculator
 import com.example.core.util.NumberFormatter
+import com.example.features.home.MeasurementTypePill
 import com.example.shared.CyberBackground
 import com.example.shared.GlassCard
 import com.example.shared.LocalActiveLocale
@@ -379,6 +380,12 @@ private fun SavedProfileRow(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
+        Spacer(modifier = Modifier.height(4.dp))
+        MeasurementTypePill(
+          type = snapshot.measurementType,
+          viaRelayPopId = null,
+          isLegacy = snapshot.isLegacy
+        )
       }
 
       Spacer(modifier = Modifier.width(6.dp))
@@ -455,11 +462,18 @@ private fun ComparisonWinnerCard(
       NumberFormatter.formatInt(abs(summary.top5DeltaMs ?: summary.bestPingDeltaMs ?: 0), usePersianDigits)
     )
     ComparisonWinner.TIE -> stringResource(R.string.compare_winner_tie)
+    ComparisonWinner.INCOMPATIBLE -> stringResource(R.string.compare_winner_incompatible)
+    ComparisonWinner.INSUFFICIENT_DATA -> stringResource(R.string.compare_winner_insufficient)
+  }
+  val glowColor = when (summary.winner) {
+    ComparisonWinner.INCOMPATIBLE -> colors.accentOrange
+    ComparisonWinner.INSUFFICIENT_DATA -> colors.accentPurple
+    else -> colors.accentGreen
   }
 
   GlassCard(
     modifier = Modifier.fillMaxWidth(),
-    glowColor = colors.accentGreen,
+    glowColor = glowColor,
     elevated = true
   ) {
     Column(modifier = Modifier.padding(16.dp)) {

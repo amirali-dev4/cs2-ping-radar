@@ -14,16 +14,18 @@
     <string name="onboarding_get_started">شروع رادار</string>
     <string name="onboarding_title_1">شبکه رسمی Valve SDR برای CS2</string>
     <string name="onboarding_desc_1">این‌ها سرورهای رسمی مسیریابی والو برای CS2 هستند. پینگ شما به این رله‌ها تاخیر واقعی داخل بازی را مشخص می‌کند.</string>
-    <string name="onboarding_title_2">تست دقیق UDP مستقیم به رله‌ها</string>
-    <string name="onboarding_desc_2">سنجش تاخیر واقعی UDP با ۳ بسته تست و تایم‌اوت ۲ ثانیه به همراه محاسبه جیتر و درصد اتلاف بسته.</string>
+    <string name="onboarding_title_2">معماری شفاف سنجش پینگ</string>
+    <string name="onboarding_desc_2">جداسازی فهرست رسمی رله‌های Valve SDR از سنجش واقعی تاخیر؛ بدون تولید پینگ، جیتر یا اتلاف بسته ساختگی.</string>
     <string name="onboarding_title_3">نقشه زنده جهانی و نمودار ۲۴ ساعته</string>
     <string name="onboarding_desc_3">مسیر اتصال به POPهای رسمی والو را روی نقشه نئونی ببینید و نمودار پایداری ۲۴ ساعته را بررسی کنید.</string>
 
     <!-- Home -->
-    <string name="home_sdr_info_banner">این‌ها سرورهای رسمی مسیریابی والو برای CS2 هستند. پینگ شما به این رله‌ها تاخیر واقعی داخل بازی را مشخص می‌کند.</string>
+    <string name="home_sdr_info_banner">فراداده رسمی رله‌های CS2 از Valve GetSDRConfig. سنجش واقعی پینگ SDR نیازمند کتابخانه Steamworks SDK ISteamNetworkingUtils است.</string>
     <string name="home_best_pop_badge">بهترین نقطه حضور (POP) برای شما</string>
     <string name="home_best_pop_empty_title">آماده اسکن POPهای رسمی Valve SDR</string>
-    <string name="home_best_pop_empty_subtitle">برای سنجش پینگ UDP لحظه‌ای به رله‌های رسمی مسیریابی CS2، دکمه شروع تست پینگ را لمس کنید.</string>
+    <string name="home_best_pop_empty_subtitle">برای بررسی در دسترس بودن سنجش واقعی پینگ POPهای رسمی CS2، شروع تست پینگ را لمس کنید.</string>
+    <string name="home_best_pop_unavailable_title">سنجش رسمی پینگ SDR در دسترس نیست</string>
+    <string name="home_best_pop_unavailable_subtitle">اندازه‌گیری رسمی تاخیر POP نیازمند Steamworks SDK ISteamNetworkingUtils و دسترسی همکار والو است. فهرست رله‌ها بدون تولید پینگ ساختگی نمایش داده می‌شود.</string>
     <string name="home_start_ping_test">شروع تست پینگ</string>
     <string name="home_scanning_button">در حال اسکن…</string>
     <string name="home_scan_complete">اسکن کامل شد</string>
@@ -55,12 +57,46 @@
     <string name="unit_percent">٪</string>
     <string name="ping_untested">--</string>
     <string name="ping_timeout">عدم پاسخ</string>
+    <string name="ping_unavailable">ناموجود</string>
     <string name="status_optimal">عالی</string>
     <string name="status_good">خوب</string>
     <string name="status_fair">متوسط</string>
     <string name="status_high">بالا</string>
     <string name="status_offline">آفلاین</string>
     <string name="status_probing">در حال بررسی…</string>
+    <string name="status_initializing">در حال آماده‌سازی…</string>
+    <string name="status_stale">قدیمی</string>
+    <string name="status_failed">ناموفق</string>
+    <string name="status_unavailable">در دسترس نیست</string>
+
+    <!-- Measurement Types & Confidence -->
+    <string name="measurement_type_direct_pop">تاخیر مستقیم POP</string>
+    <string name="measurement_type_relayed_dc">تاخیر رله‌شده دیتاسنتر</string>
+    <string name="measurement_type_relayed_via">رله‌شده از طریق %1$s</string>
+    <string name="measurement_type_game_server">تاخیر سرور بازی</string>
+    <string name="measurement_type_legacy_a2s">A2S قدیمی (نامعتبر برای SDR)</string>
+    <string name="measurement_type_unavailable">بدون ارائه‌دهنده SDR</string>
+    <string name="confidence_label">اطمینان</string>
+    <string name="confidence_high">بالا</string>
+    <string name="confidence_medium">متوسط</string>
+    <string name="confidence_low">پایین</string>
+    <string name="confidence_none">نامشخص</string>
+    <string name="detail_heuristic_note">معیار داخلی برنامه (نه معیار رسمی والو)</string>
+    <string name="detail_via_relay">رله میانی</string>
+    <string name="detail_legacy_history_notice">شامل داده‌های قدیمی A2S است (از پیشنهاد هوشمند حذف شده‌اند).</string>
+    <string name="detail_unavailable_reason">سنجش واقعی پینگ Valve SDR نیازمند Steamworks SDK ISteamNetworkingUtils و دسترسی همکار والو است. نسخه متن‌باز GameNetworkingSockets در اندروید به شبکه تولیدی SDR والو دسترسی ندارد.</string>
+    <string name="measurement_unavailable_toast">سنجش رسمی Valve SDR در اندروید مستقل در دسترس نیست (نیازمند Steamworks SDK).</string>
+    <string name="measurement_initializing_toast">شبکه رله SDR هنوز در حال اندازه‌گیری است. چند لحظه دیگر دوباره تلاش کنید.</string>
+    <string name="measurement_failed_toast">سنجش پینگ برای %1$s ناموفق بود</string>
+    <string name="compare_winner_incompatible">انواع اندازه‌گیری ناسازگار یا داده قدیمی — مقایسه ممکن نیست</string>
+    <string name="compare_winner_insufficient">داده معتبر کافی برای مقایسه وجود ندارد</string>
+    <string name="compare_no_valid_measurements">داده معتبر غیرقدیمی برای ذخیره وجود ندارد</string>
+    <string name="stress_unavailable_title">تست استرس زنده SDR در دسترس نیست</string>
+    <string name="stress_unavailable_body">ارسال بسته‌های A2S_INFO به رله‌های Valve SDR تاخیر CS2 را نمی‌سنجد. برای تست زنده نیازمند محیط Steamworks ISteamNetworkingUtils یا سرور بازی سازگار است.</string>
+    <string name="settings_measurement_status_label">موتور سنجش SDR</string>
+    <string name="settings_measurement_status_unavailable">در دسترس نیست (نیازمند Steamworks SDK ISteamNetworkingUtils)</string>
+    <string name="settings_measurement_status_available">فعال (%1$s)</string>
+    <string name="map_legend_unavailable">ناموجود / تست‌نشده</string>
 
     <!-- Map View -->
     <string name="map_title">نقشه جهانی Valve SDR</string>
@@ -95,8 +131,8 @@
     <string name="detail_pop_code">کد POP</string>
     <string name="detail_pop_region">POP / منطقه</string>
     <string name="detail_relay_count">تعداد رله‌ها</string>
-    <string name="detail_protocol">پروتکل تست</string>
-    <string name="detail_protocol_udp_value">UDP (DatagramSocket)</string>
+    <string name="detail_protocol">روش سنجش</string>
+    <string name="detail_protocol_udp_value">ISteamNetworkingUtils (ناموجود)</string>
     <string name="detail_chart_title">تاریخچه پینگ ۲۴ ساعته</string>
     <string name="detail_chart_empty">برای ترسیم نمودار ۲۴ ساعته، چند بار تست پینگ بگیرید.</string>
     <string name="detail_chart_min">کمینه</string>
@@ -122,9 +158,9 @@
     <string name="settings_persian_digits">اعداد فارسی (۰-۹)</string>
     <string name="settings_persian_digits_desc">نمایش پینگ و آمار با ارقام فارسی به جای لاتین</string>
 
-    <string name="settings_section_radar">موتور رادار و تست UDP</string>
+    <string name="settings_section_radar">موتور رادار و سنجش</string>
     <string name="settings_auto_refresh">بروزرسانی خودکار</string>
-    <string name="settings_auto_refresh_desc">تست دوره‌ای خودکار تمام POPهای رسمی Valve SDR با UDP</string>
+    <string name="settings_auto_refresh_desc">بروزرسانی دوره‌ای هنگام در دسترس بودن ارائه‌دهنده معتبر سنجش</string>
     <string name="settings_refresh_interval">بازه زمانی بروزرسانی</string>
     <string name="settings_interval_seconds">%1$s ثانیه</string>
 

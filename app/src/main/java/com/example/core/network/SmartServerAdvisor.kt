@@ -2,7 +2,11 @@ package com.example.core.network
 
 import com.example.core.data.local.PingHistoryEntity
 import com.example.core.model.ComparisonWinner
+import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.PopRouteDelta
+import com.example.core.model.RecommendationOutcome
 import com.example.core.model.RouteComparisonSummary
 import com.example.core.model.RouteSnapshot
 import com.example.core.model.SdrPopWithPing
@@ -14,51 +18,125 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Analyzes 24-hour Room telemetry across time-of-day windows to recommend the best
- * CS2 SDR POP for the user's current hour.
+ * Analyzes valid, compatible, fresh 24-hour telemetry to recommend the best CS2 POP.
+ *
+ * Strict integrity rules:
+ * - Excludes legacy A2S records (`isLegacy == true` or `LEGACY_EXPERIMENTAL_A2S`).
+ * - Excludes `UNAVAILABLE`, `INITIALIZING`, `STALE`, `FAILED`, `UNKNOWN_POP`, `INVALID_POP`.
+ * - Enforces freshness (`maxAgeMs`).
+ * - Enforces measurement-type compatibility: NEVER mixes `DIRECT_POP_RTT` and
+ *   `RELAYED_DATACENTER_RTT` (or `GAME_SERVER_RTT`) in the same ranking pool.
+ * - Requires at least [minSamples] compatible observations before recommending.
+ * - NEVER defaults missing jitter or packet loss to `0`.
  */
 object SmartServerAdvisor {
+
+  const val DEFAULT_MAX_AGE_MS: Long = 10L * 60L * 1000L // 10 minutes
+  const val DEFAULT_MIN_SAMPLES: Int = 2
 
   fun recommend(
     allPops: List<SdrPopWithPing>,
     history24h: List<PingHistoryEntity>,
-    nowMillis: Long = System.currentTimeMillis()
-  ): SmartRecommendation? {
-    if (allPops.isEmpty()) return null
+    nowMillis: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    minSamples: Int = DEFAULT_MIN_SAMPLES
+  ): SmartRecommendation? =
+    (recommendOutcome(allPops, history24h, nowMillis, maxAgeMs, minSamples) as? RecommendationOutcome.Available)
+      ?.recommendation
+
+  fun recommendOutcome(
+    allPops: List<SdrPopWithPing>,
+    history24h: List<PingHistoryEntity>,
+    nowMillis: Long = System.currentTimeMillis(),
+    maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    minSamples: Int = DEFAULT_MIN_SAMPLES
+  ): RecommendationOutcome {
+    if (allPops.isEmpty()) {
+      return RecommendationOutcome.Unavailable("No SDR POP metadata loaded.")
+    }
+
+    val liveValidPops = allPops.filter { item ->
+      val ping = item.pingResult ?: return@filter false
+      ping.hasValidRtt && (nowMillis - ping.lastTestedAt) in 0L..maxAgeMs
+    }
+
+    val officialHistory = history24h.filter { entity ->
+      if (entity.isLegacy) return@filter false
+      val type = parseMeasurementType(entity.measurementType)
+      val state = parseMeasurementState(entity.measurementState)
+      type.isValidForRecommendations &&
+        state == MeasurementState.SUCCESS &&
+        entity.pingMs != null &&
+        entity.pingMs >= 0
+    }
+
+    val typesFound = buildSet {
+      liveValidPops.forEach { add(it.pingResult!!.measurementType) }
+      officialHistory.forEach { add(parseMeasurementType(it.measurementType)) }
+    }
+
+    if (typesFound.isEmpty()) {
+      val hasAnyLegacyOrStale = allPops.any { it.pingResult?.isLegacy == true } ||
+        history24h.any { it.isLegacy }
+      return RecommendationOutcome.Unavailable(
+        if (hasAnyLegacyOrStale) {
+          "Only legacy or stale measurements exist. Official SDR measurements are required."
+        } else {
+          "No valid, fresh POP latency measurements are available."
+        }
+      )
+    }
+
+    // Refuse silent mixing of incompatible measurement types unless one clearly dominates
+    val selectedType = chooseCompatibleType(liveValidPops, officialHistory)
+      ?: return RecommendationOutcome.IncompatibleData(
+        reason = "Cannot mix incompatible measurement types: ${typesFound.joinToString { it.name }}.",
+        typesFound = typesFound
+      )
+
     val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
     val currentHour = cal.get(Calendar.HOUR_OF_DAY)
-    val historyByPop = history24h.groupBy { it.popId }
-    val anyLiveReachable = allPops.any { it.pingResult?.avgPingMs != null }
+    val historyByPop = officialHistory
+      .filter { parseMeasurementType(it.measurementType) == selectedType }
+      .groupBy { it.popId }
+
+    val compatibleLiveByPop = liveValidPops
+      .filter { it.pingResult!!.measurementType == selectedType }
+      .associateBy { it.pop.id }
 
     var bestRec: SmartRecommendation? = null
     var bestScore = Double.MAX_VALUE
+    var maxSamplesObserved = 0
 
     allPops.forEach { item ->
-      val livePing = item.pingResult
-      // Never recommend a currently offline POP when at least one reachable POP exists
-      if (anyLiveReachable && livePing != null && livePing.avgPingMs == null) {
-        return@forEach
-      }
-
+      val livePing = compatibleLiveByPop[item.pop.id]?.pingResult
       val popHistory = historyByPop[item.pop.id].orEmpty()
         .sortedByDescending { it.timestampMillis }
-      val validHistory = popHistory.filter { it.pingMs != null }
 
       val hourWindowSamples = popHistory.filter { sample ->
         cal.timeInMillis = sample.timestampMillis
         hourDistance(cal.get(Calendar.HOUR_OF_DAY), currentHour) <= 2
       }
-      val validWindowSamples = hourWindowSamples.filter { it.pingMs != null }
 
-      val usedHourWindow = validWindowSamples.size >= 2
+      val usedHourWindow = hourWindowSamples.size >= minSamples
       val activeSamples = (if (usedHourWindow) hourWindowSamples else popHistory).take(8)
-      val validActive = activeSamples.filter { it.pingMs != null }
+      val totalSamplesForPop = activeSamples.size + if (livePing != null && activeSamples.none {
+          abs(it.timestampMillis - livePing.lastTestedAt) < 1_000L
+        }
+      ) {
+        1
+      } else {
+        0
+      }
 
-      val sampleCount = validActive.size + if (livePing?.avgPingMs != null && validActive.isEmpty()) 1 else 0
-      if (validActive.isEmpty() && livePing?.avgPingMs == null) return@forEach
+      if (totalSamplesForPop > maxSamplesObserved) {
+        maxSamplesObserved = totalSamplesForPop
+      }
 
-      val historyPingAvg = if (validActive.isNotEmpty()) {
-        validActive.mapNotNull { it.pingMs }.average()
+      if (totalSamplesForPop < minSamples) return@forEach
+
+      val historyPingAvg = if (activeSamples.isNotEmpty()) {
+        activeSamples.mapNotNull { it.pingMs }.average()
       } else {
         null
       }
@@ -70,34 +148,46 @@ object SmartServerAdvisor {
         else -> return@forEach
       }
 
-      val historyJitterAvg = if (validActive.isNotEmpty()) validActive.map { it.jitterMs }.average() else null
-      val avgJitter = when {
-        livePing?.avgPingMs != null && historyJitterAvg != null ->
+      // Never default missing jitter or packet loss to 0.
+      val histJitters = activeSamples.mapNotNull { it.jitterMs }
+      val historyJitterAvg = if (histJitters.isNotEmpty()) histJitters.average() else null
+      val avgJitter: Int? = when {
+        livePing?.jitterMs != null && historyJitterAvg != null ->
           (livePing.jitterMs * 0.65 + historyJitterAvg * 0.35).roundToInt()
-        livePing?.avgPingMs != null -> livePing.jitterMs
+        livePing?.jitterMs != null -> livePing.jitterMs
         historyJitterAvg != null -> historyJitterAvg.roundToInt()
-        else -> 0
+        else -> null
       }
 
-      val historyLossAvg = if (activeSamples.isNotEmpty()) activeSamples.map { it.packetLossPercent }.average() else null
-      val avgLoss = when {
-        livePing?.avgPingMs != null && historyLossAvg != null ->
+      val histLosses = activeSamples.mapNotNull { it.packetLossPercent }
+      val historyLossAvg = if (histLosses.isNotEmpty()) histLosses.average() else null
+      val avgLoss: Int? = when {
+        livePing?.packetLossPercent != null && historyLossAvg != null ->
           (livePing.packetLossPercent * 0.65 + historyLossAvg * 0.35).roundToInt()
-        livePing?.avgPingMs != null -> livePing.packetLossPercent
+        livePing?.packetLossPercent != null -> livePing.packetLossPercent
         historyLossAvg != null -> historyLossAvg.roundToInt()
-        else -> 0
+        else -> null
       }
 
-      val stability = PingEngine.calculateStabilityScore(expectedPingMs, avgJitter, avgLoss)
-      val avg24hPing = if (validHistory.isNotEmpty()) {
-        validHistory.mapNotNull { it.pingMs }.average().roundToInt()
+      // Custom app heuristic — null when jitter or packet loss is unavailable.
+      val stability = PingEngine.calculateStabilityScore(avgJitter, avgLoss)
+
+      val avg24hPing = if (popHistory.isNotEmpty()) {
+        popHistory.mapNotNull { it.pingMs }.average().roundToInt()
       } else {
         expectedPingMs
       }
 
       val deltaFrom24h = expectedPingMs - avg24hPing
-      // Weighted composite score: lowest latency primary, bounded stability & packet-loss penalties
-      val composite = expectedPingMs + (100 - stability) * 0.55 + avgLoss * 1.5
+      val penalty = (stability?.let { (100 - it) * 0.55 } ?: 0.0) +
+        (avgLoss?.let { it * 1.5 } ?: 0.0)
+      val composite = expectedPingMs + penalty
+
+      val confidence = when {
+        selectedType.isOfficialSdr && totalSamplesForPop >= 3 && livePing != null -> MeasurementConfidence.HIGH
+        totalSamplesForPop >= 2 && livePing != null -> MeasurementConfidence.MEDIUM
+        else -> MeasurementConfidence.LOW
+      }
 
       if (composite < bestScore) {
         bestScore = composite
@@ -105,16 +195,47 @@ object SmartServerAdvisor {
           pop = item,
           expectedPingMs = expectedPingMs,
           hourlyStabilityScore = stability,
-          sampleCount = sampleCount.coerceAtLeast(1),
+          sampleCount = totalSamplesForPop,
           targetHour = currentHour,
           usedHourWindow = usedHourWindow,
-          deltaFrom24hMs = deltaFrom24h
+          deltaFrom24hMs = deltaFrom24h,
+          measurementType = selectedType,
+          confidence = confidence,
+          viaRelayPopId = livePing?.viaRelayPopId
         )
       }
     }
 
-    return bestRec
+    return bestRec?.let { RecommendationOutcome.Available(it) }
+      ?: RecommendationOutcome.InsufficientData(
+        reason = "At least $minSamples compatible fresh samples are required for a recommendation.",
+        requiredSamples = minSamples,
+        availableSamples = maxSamplesObserved
+      )
   }
+
+  /**
+   * When multiple valid measurement types exist simultaneously in live results, refuse to
+   * mix them silently. Returns null if live results mix incompatible types with equal/competing validity.
+   */
+  private fun chooseCompatibleType(
+    liveValidPops: List<SdrPopWithPing>,
+    officialHistory: List<PingHistoryEntity>
+  ): MeasurementType? {
+    val liveTypes = liveValidPops.map { it.pingResult!!.measurementType }.toSet()
+    if (liveTypes.size > 1) return null
+    if (liveTypes.size == 1) return liveTypes.first()
+
+    val historyTypes = officialHistory.map { parseMeasurementType(it.measurementType) }.toSet()
+    if (historyTypes.size > 1) return null
+    return historyTypes.firstOrNull()
+  }
+
+  private fun parseMeasurementType(raw: String): MeasurementType =
+    runCatching { MeasurementType.valueOf(raw) }.getOrDefault(MeasurementType.UNAVAILABLE)
+
+  private fun parseMeasurementState(raw: String): MeasurementState =
+    runCatching { MeasurementState.valueOf(raw) }.getOrDefault(MeasurementState.UNAVAILABLE)
 
   fun hourOfDay(timestampMillis: Long): Int {
     val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
@@ -129,10 +250,16 @@ object SmartServerAdvisor {
 
 /**
  * Pure comparison calculator between two saved ISP/Route snapshots.
+ * Refuses to declare a winner when comparing incompatible or legacy measurement types.
  */
 object RouteComparisonCalculator {
 
   fun compare(baseline: RouteSnapshot, candidate: RouteSnapshot): RouteComparisonSummary {
+    val compatible = !baseline.isLegacy &&
+      !candidate.isLegacy &&
+      baseline.measurementType.isValidForRecommendations &&
+      baseline.measurementType == candidate.measurementType
+
     val baseMap = baseline.metrics.associateBy { it.popId }
     val candMap = candidate.metrics.associateBy { it.popId }
     val allIds = (baseMap.keys + candMap.keys).distinct()
@@ -141,7 +268,7 @@ object RouteComparisonCalculator {
       val b = baseMap[popId]
       val c = candMap[popId]
       val ref = c ?: b ?: return@mapNotNull null
-      val pingDelta = if (b?.avgPingMs != null && c?.avgPingMs != null) {
+      val pingDelta = if (compatible && b?.avgPingMs != null && c?.avgPingMs != null) {
         c.avgPingMs - b.avgPingMs
       } else {
         null
@@ -164,6 +291,17 @@ object RouteComparisonCalculator {
       )
     )
 
+    if (!compatible) {
+      return RouteComparisonSummary(
+        baseline = baseline,
+        candidate = candidate,
+        bestPingDeltaMs = null,
+        top5DeltaMs = null,
+        winner = ComparisonWinner.INCOMPATIBLE,
+        popDeltas = popDeltas.toImmutableList()
+      )
+    }
+
     val bestDelta = if (baseline.bestPingMs != null && candidate.bestPingMs != null) {
       candidate.bestPingMs - baseline.bestPingMs
     } else {
@@ -175,8 +313,9 @@ object RouteComparisonCalculator {
       null
     }
 
-    val primaryDelta = top5Delta ?: bestDelta ?: 0
+    val primaryDelta = top5Delta ?: bestDelta
     val winner = when {
+      primaryDelta == null -> ComparisonWinner.INSUFFICIENT_DATA
       primaryDelta < -2 -> ComparisonWinner.CANDIDATE
       primaryDelta > 2 -> ComparisonWinner.BASELINE
       else -> ComparisonWinner.TIE

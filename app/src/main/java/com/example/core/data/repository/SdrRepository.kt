@@ -6,6 +6,9 @@ import com.example.core.data.local.PingHistoryEntity
 import com.example.core.data.local.RadarDao
 import com.example.core.data.local.RouteSnapshotEntity
 import com.example.core.data.local.SdrPopEntity
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.PingResult
 import com.example.core.model.RoutePopMetric
@@ -27,14 +30,20 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 
 /**
- * Single source of truth for official Valve Steam Datagram Relay (SDR) POPs,
- * Room-cached POP configurations, UDP ping results, and 24-hour ping history.
+ * Single source of truth for official Valve Steam Datagram Relay (SDR) POP metadata
+ * (`GetSDRConfig`), typed measurement results, and Room-cached history.
+ *
+ * Legacy pre-refactor A2S rows remain clearly tagged (`isLegacy = true`) and are strictly
+ * excluded from official SDR history queries consumed by `SmartServerAdvisor`.
  */
 class SdrRepository(
   private val dao: RadarDao,
   private val api: ValveSdrApi = SdrNetworkModule.api,
   private val pingEngine: PingEngine = PingEngine()
 ) {
+
+  val measurementCapability: MeasurementCapability
+    get() = pingEngine.capability
 
   fun observeSdrPops(): Flow<List<SdrPop>> =
     dao.observeSdrPops().map { entities -> entities.map { it.toDomain() } }
@@ -51,6 +60,11 @@ class SdrRepository(
     }
   }
 
+  fun observeOfficial24hHistoryEntities(): Flow<List<PingHistoryEntity>> {
+    val cutoff = System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS
+    return dao.observeOfficial24hHistory(cutoff)
+  }
+
   fun observeAll24hHistoryEntities(): Flow<List<PingHistoryEntity>> {
     val cutoff = System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS
     return dao.observeAll24hHistory(cutoff)
@@ -60,8 +74,8 @@ class SdrRepository(
     dao.observeRouteSnapshots().map { list -> list.map { it.toDomain() } }
 
   /**
-   * Fetches official Valve SDR configuration from Steam API and caches POPs in Room.
-   * When [forceRemote] is false, skips network fetch if Room already holds cached POPs.
+   * Fetches official Valve SDR configuration metadata from Steam API and caches POPs in Room.
+   * Note: `GetSDRConfig` provides POP metadata and relay lists — it does NOT measure RTT.
    */
   suspend fun syncSdrConfigIfNeeded(forceRemote: Boolean): Result<Int> = withContext(Dispatchers.IO) {
     if (!forceRemote && dao.countSdrPops() > 0) {
@@ -89,10 +103,6 @@ class SdrRepository(
         return@withContext Result.failure(e)
       }
 
-      runCatching {
-        Log.d(TAG, "GetSDRConfig rawJson length=${rawJson.length}, preview=${rawJson.take(1500)}")
-      }
-
       val pops = try {
         SdrPopMapper.mapRawJson(rawJson)
       } catch (e: Exception) {
@@ -101,9 +111,6 @@ class SdrRepository(
       }
 
       if (pops.isEmpty()) {
-        runCatching {
-          Log.e(TAG, "GetSDRConfig parsed 0 POPs. Raw preview: ${rawJson.take(1000)}")
-        }
         Result.failure(IllegalStateException("Empty SDR POP list from Steam API"))
       } else {
         val now = System.currentTimeMillis()
@@ -119,44 +126,72 @@ class SdrRepository(
 
   suspend fun probeSinglePop(pop: SdrPop): PingResult {
     val result = pingEngine.probePop(pop)
-    persistResult(result)
+    persistResultIfMeasured(result)
     return result
   }
 
   fun scanPops(pops: List<SdrPop>): Flow<ScanEvent> {
     return pingEngine.scanAll(pops).onEach { event ->
       if (event is ScanEvent.PopCompleted) {
-        persistResult(event.result)
+        persistResultIfMeasured(event.result)
       }
     }
   }
 
-  private suspend fun persistResult(result: PingResult) {
+  /**
+   * Never pollutes Room cache or history with UNAVAILABLE or INITIALIZING placeholder results.
+   */
+  private suspend fun persistResultIfMeasured(result: PingResult) {
+    if (result.measurementState == MeasurementState.UNAVAILABLE ||
+      result.measurementState == MeasurementState.INITIALIZING
+    ) {
+      return
+    }
     dao.upsertCachedPing(CachedPingEntity.fromDomain(result))
-    dao.insertHistoryPoint(
-      PingHistoryEntity(
-        popId = result.popId,
-        timestampMillis = result.lastTestedAt,
-        pingMs = result.avgPingMs,
-        jitterMs = result.jitterMs,
-        packetLossPercent = result.packetLossPercent
+    if (result.measurementState == MeasurementState.SUCCESS && !result.isLegacy) {
+      dao.insertHistoryPoint(
+        PingHistoryEntity(
+          popId = result.popId,
+          timestampMillis = result.lastTestedAt,
+          pingMs = result.avgPingMs,
+          jitterMs = result.jitterMs,
+          packetLossPercent = result.packetLossPercent,
+          measurementType = result.measurementType.name,
+          measurementSource = result.measurementSource.name,
+          measurementState = result.measurementState.name,
+          viaRelayPopId = result.viaRelayPopId,
+          confidence = result.confidence.name,
+          isLegacy = result.isLegacy
+        )
       )
-    )
-    dao.pruneHistoryOlderThan(System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS)
+      dao.pruneHistoryOlderThan(System.currentTimeMillis() - TWENTY_FOUR_HOURS_MS)
+    }
   }
 
   fun runLiveStressTest(pop: SdrPop): Flow<StressTestUiState> =
     pingEngine.runLiveStressTest(pop)
 
+  /**
+   * Saves a route snapshot ONLY from valid, non-legacy, compatible measurement results.
+   */
   suspend fun saveRouteSnapshot(
     tagName: String,
     preset: RouteTagPreset,
     pops: List<SdrPopWithPing>
   ): Long? = withContext(Dispatchers.IO) {
-    val tested = pops.filter { it.pingResult != null }
-    if (tested.isEmpty()) return@withContext null
+    val validTested = pops.filter { it.pingResult?.hasValidRtt == true }
+    if (validTested.isEmpty()) return@withContext null
 
-    val metrics = tested.map { item ->
+    val dominantType = validTested
+      .groupingBy { it.pingResult!!.measurementType }
+      .eachCount()
+      .maxByOrNull { it.value }
+      ?.key ?: MeasurementType.UNAVAILABLE
+
+    val compatibleTested = validTested.filter { it.pingResult!!.measurementType == dominantType }
+    if (compatibleTested.isEmpty()) return@withContext null
+
+    val metrics = compatibleTested.map { item ->
       val ping = item.pingResult!!
       RoutePopMetric(
         popId = item.pop.id,
@@ -166,17 +201,16 @@ class SdrRepository(
         avgPingMs = ping.avgPingMs,
         jitterMs = ping.jitterMs,
         packetLossPercent = ping.packetLossPercent,
-        stabilityScore = ping.stabilityScore
+        stabilityScore = ping.stabilityScore,
+        measurementType = ping.measurementType,
+        viaRelayPopId = ping.viaRelayPopId,
+        isLegacy = false
       )
     }
 
     val reachable = metrics.filter { it.avgPingMs != null }.sortedBy { it.avgPingMs }
-    val best = reachable.firstOrNull() ?: metrics.first()
-    val top5Avg = if (reachable.isNotEmpty()) {
-      reachable.take(5).mapNotNull { it.avgPingMs }.average().roundToInt()
-    } else {
-      null
-    }
+    val best = reachable.firstOrNull() ?: return@withContext null
+    val top5Avg = reachable.take(5).mapNotNull { it.avgPingMs }.average().roundToInt()
 
     val entity = RouteSnapshotEntity(
       tagName = tagName.trim(),
@@ -189,7 +223,9 @@ class SdrRepository(
       bestPingMs = best.avgPingMs,
       avgTop5PingMs = top5Avg,
       reachableCount = reachable.size,
-      metricsEncoded = RouteSnapshotEntity.encodeMetrics(metrics)
+      metricsEncoded = RouteSnapshotEntity.encodeMetrics(metrics),
+      measurementType = dominantType.name,
+      isLegacy = false
     )
     dao.insertRouteSnapshot(entity)
   }

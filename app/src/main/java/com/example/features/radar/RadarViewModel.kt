@@ -11,9 +11,12 @@ import com.example.core.data.repository.SdrRepository
 import com.example.core.model.AppLanguage
 import com.example.core.model.AppThemeMode
 import com.example.core.model.Continent
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementState
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RecommendationOutcome
 import com.example.core.model.RouteSnapshot
 import com.example.core.model.RouteTagPreset
 import com.example.core.model.ScanProgress
@@ -26,6 +29,7 @@ import com.example.core.model.UserPreferences
 import com.example.core.network.NetworkStatusHelper
 import com.example.core.network.ScanEvent
 import com.example.core.network.SmartServerAdvisor
+import com.example.core.network.UnavailableValveSdrNativeBridge
 import androidx.compose.runtime.Immutable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -65,6 +69,15 @@ data class RadarUiState(
   val lastScanTimeMillis: Long? = null,
   val isInitialLoading: Boolean = true,
   val smartRecommendation: SmartRecommendation? = null,
+  val recommendationOutcome: RecommendationOutcome = RecommendationOutcome.Unavailable(
+    UnavailableValveSdrNativeBridge.DEFAULT_REASON
+  ),
+  val measurementCapability: MeasurementCapability = MeasurementCapability(
+    available = false,
+    supportedTypes = emptySet(),
+    status = MeasurementState.UNAVAILABLE,
+    reason = UnavailableValveSdrNativeBridge.DEFAULT_REASON
+  ),
   val routeSnapshots: ImmutableList<RouteSnapshot> = persistentListOf()
 )
 
@@ -112,15 +125,15 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private val telemetryFlow = combine(
-    sdrRepo.observeAll24hHistoryEntities(),
+    sdrRepo.observeOfficial24hHistoryEntities(),
     sdrRepo.observeRouteSnapshots()
   ) { history24h, snapshots ->
     history24h to snapshots
   }
 
-  private val smartRecFlow: Flow<SmartRecommendation?> = combine(
+  private val smartRecOutcomeFlow: Flow<RecommendationOutcome> = combine(
     dataFlow,
-    sdrRepo.observeAll24hHistoryEntities()
+    sdrRepo.observeOfficial24hHistoryEntities()
   ) { data, history24h ->
     val popsWithPing = data.pops.map { pop ->
       SdrPopWithPing(
@@ -129,7 +142,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         isProbing = false
       )
     }
-    SmartServerAdvisor.recommend(
+    SmartServerAdvisor.recommendOutcome(
       allPops = popsWithPing,
       history24h = history24h
     )
@@ -175,8 +188,11 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         .toImmutableList()
     }
 
-    val best = sortedAll.firstOrNull { it.pingResult?.avgPingMs != null }
-    val latestScan = allWithPing.mapNotNull { it.pingResult?.lastTestedAt }.maxOrNull()
+    val best = sortedAll.firstOrNull { it.pingResult?.hasValidRtt == true }
+    val latestScan = allWithPing
+      .filter { it.pingResult?.hasValidRtt == true }
+      .mapNotNull { it.pingResult?.lastTestedAt }
+      .maxOrNull()
 
     RadarUiState(
       preferences = data.prefs,
@@ -191,6 +207,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       lastScanTimeMillis = latestScan,
       isInitialLoading = data.isLoading,
       smartRecommendation = null,
+      measurementCapability = sdrRepo.measurementCapability,
       routeSnapshots = snapshots.toImmutableList()
     )
   }.flowOn(Dispatchers.Default)
@@ -198,16 +215,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
   val uiState: StateFlow<RadarUiState> = combine(
     baseUiStateFlow,
     scanProgressFlow,
-    smartRecFlow
-  ) { base, progress, smartRec ->
+    smartRecOutcomeFlow
+  ) { base, progress, outcome ->
     base.copy(
       scanProgress = progress,
-      smartRecommendation = smartRec
+      recommendationOutcome = outcome,
+      smartRecommendation = (outcome as? RecommendationOutcome.Available)?.recommendation,
+      measurementCapability = sdrRepo.measurementCapability
     )
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),
-    initialValue = RadarUiState()
+    initialValue = RadarUiState(measurementCapability = sdrRepo.measurementCapability)
   )
 
   init {
@@ -303,10 +322,16 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       )
 
       var bestResult: Pair<SdrPop, PingResult>? = null
+      var providerUnavailable = false
 
       try {
         sdrRepo.scanPops(targets).collect { event ->
           when (event) {
+            is ScanEvent.ProviderUnavailable -> {
+              providerUnavailable = true
+              probingIdsFlow.value = emptySet()
+              scanProgressFlow.value = ScanProgress(isScanning = false)
+            }
             is ScanEvent.PopStarted -> {
               probingIdsFlow.value = probingIdsFlow.value + event.pop.id
               scanProgressFlow.value = scanProgressFlow.value.copy(
@@ -319,8 +344,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 completedCount = event.completedCount,
                 totalCount = event.totalCount
               )
-              val ping = event.result.avgPingMs
-              if (ping != null) {
+              if (event.result.hasValidRtt) {
+                val ping = event.result.avgPingMs!!
                 val currentBest = bestResult?.second?.avgPingMs ?: Int.MAX_VALUE
                 if (ping < currentBest) {
                   bestResult = event.pop to event.result
@@ -335,8 +360,12 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       }
 
       if (!silent) {
-        val bestItem = bestResult?.let { (pop, res) -> SdrPopWithPing(pop, res) }
-        _toastEvents.tryEmit(RadarToast.ScanDone(bestItem))
+        if (providerUnavailable) {
+          _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_unavailable_toast))
+        } else {
+          val bestItem = bestResult?.let { (pop, res) -> SdrPopWithPing(pop, res) }
+          _toastEvents.tryEmit(RadarToast.ScanDone(bestItem))
+        }
       }
     }
   }
@@ -353,13 +382,22 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       probingIdsFlow.value = probingIdsFlow.value + target.id
       try {
         val result = sdrRepo.probeSinglePop(target)
-        if (result.status == PingStatus.OFFLINE) {
-          _toastEvents.tryEmit(
-            RadarToast.MessageRes(
-              R.string.error_probe_failed,
-              listOf(target.name, "${result.testedIp}:${result.testedPort}")
+        when (result.measurementState) {
+          MeasurementState.UNAVAILABLE ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_unavailable_toast))
+          MeasurementState.INITIALIZING ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_initializing_toast))
+          MeasurementState.FAILED,
+          MeasurementState.UNKNOWN_POP,
+          MeasurementState.INVALID_POP ->
+            _toastEvents.tryEmit(
+              RadarToast.MessageRes(
+                R.string.measurement_failed_toast,
+                listOf(target.name)
+              )
             )
-          )
+          MeasurementState.STALE,
+          MeasurementState.SUCCESS -> Unit
         }
       } finally {
         probingIdsFlow.value = probingIdsFlow.value - target.id
@@ -399,14 +437,16 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
   fun saveRouteSnapshot(tagName: String, preset: RouteTagPreset) {
     val currentPops = uiState.value.allPops
-    if (currentPops.none { it.pingResult != null }) {
-      _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_no_scan_to_save))
+    if (currentPops.none { it.pingResult?.hasValidRtt == true }) {
+      _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_no_valid_measurements))
       return
     }
     viewModelScope.launch {
       val id = sdrRepo.saveRouteSnapshot(tagName = tagName, preset = preset, pops = currentPops)
       if (id != null) {
         _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_snapshot_saved, listOf(tagName)))
+      } else {
+        _toastEvents.tryEmit(RadarToast.MessageRes(R.string.compare_no_valid_measurements))
       }
     }
   }
@@ -483,8 +523,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     return when (mode) {
       SortMode.LOWEST_PING -> list.sortedWith(
         compareBy<SdrPopWithPing>(
-          { it.pingResult?.avgPingMs == null },
-          { it.pingResult?.avgPingMs ?: Int.MAX_VALUE },
+          { it.pingResult?.hasValidRtt != true },
+          { if (it.pingResult?.hasValidRtt == true) it.pingResult.avgPingMs ?: Int.MAX_VALUE else Int.MAX_VALUE },
           { it.pop.localizedDisplayTitle(isPersian) }
         )
       )
@@ -492,7 +532,8 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       SortMode.CONTINENT -> list.sortedWith(
         compareBy<SdrPopWithPing>(
           { it.pop.continent.ordinal },
-          { it.pingResult?.avgPingMs ?: Int.MAX_VALUE },
+          { it.pingResult?.hasValidRtt != true },
+          { if (it.pingResult?.hasValidRtt == true) it.pingResult.avgPingMs ?: Int.MAX_VALUE else Int.MAX_VALUE },
           { it.pop.localizedDisplayTitle(isPersian) }
         )
       )

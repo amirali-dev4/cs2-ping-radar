@@ -194,13 +194,35 @@ fun SettingsScreen(
         }
       }
 
-      // Section 2: Radar & UDP Probe Engine
+      // Section 2: Radar & Measurement Engine
       SettingsSectionTitle(stringResource(R.string.settings_section_radar))
       GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(
           modifier = Modifier.padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+          val cap = uiState.measurementCapability
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = stringResource(R.string.settings_measurement_status_label),
+              style = MaterialTheme.typography.titleMedium,
+              color = colors.textPrimary
+            )
+            Text(
+              text = if (cap.available) {
+                stringResource(
+                  R.string.settings_measurement_status_available,
+                  cap.supportedTypes.joinToString { it.name }
+                )
+              } else {
+                stringResource(R.string.settings_measurement_status_unavailable)
+              },
+              style = MaterialTheme.typography.bodySmall,
+              color = if (cap.available) colors.accentGreen else colors.accentOrange,
+              modifier = Modifier.testTag("settings_measurement_status")
+            )
+          }
+
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically

@@ -26,20 +26,46 @@ enum class Continent(@StringRes val labelRes: Int) {
 enum class PingStatus {
   UNTESTED,
   PROBING,
-  OPTIMAL,   // 0..40ms
-  GOOD,      // 41..80ms
-  FAIR,      // 81..120ms
-  HIGH,      // >120ms
-  OFFLINE;   // Timeout / unreachable
+  INITIALIZING,
+  OPTIMAL,     // App heuristic: 0..40ms
+  GOOD,        // App heuristic: 41..80ms
+  FAIR,        // App heuristic: 81..120ms
+  HIGH,        // App heuristic: >120ms
+  STALE,       // Cached measurement exceeded freshness threshold
+  FAILED,      // Valid provider attempted measurement and failed
+  UNAVAILABLE, // No valid measurement provider available
+  OFFLINE;     // Explicitly unreachable endpoint (only when validly measured)
 
   companion object {
+    /**
+     * Maps a valid non-negative RTT to an app-defined latency quality tier.
+     * Note: These thresholds are UI heuristics, NOT official Valve classifications.
+     * Never use this to represent provider unavailability or initialization.
+     */
     fun fromPingMs(pingMs: Int?): PingStatus {
-      if (pingMs == null) return OFFLINE
+      if (pingMs == null || pingMs < 0) return FAILED
       return when {
         pingMs <= 40 -> OPTIMAL
         pingMs <= 80 -> GOOD
         pingMs <= 120 -> FAIR
         else -> HIGH
+      }
+    }
+
+    fun fromMeasurementState(
+      state: MeasurementState,
+      rttMs: Int?,
+      isLegacy: Boolean = false
+    ): PingStatus {
+      if (isLegacy) return STALE
+      return when (state) {
+        MeasurementState.INITIALIZING -> INITIALIZING
+        MeasurementState.STALE -> STALE
+        MeasurementState.UNAVAILABLE,
+        MeasurementState.UNKNOWN_POP,
+        MeasurementState.INVALID_POP -> UNAVAILABLE
+        MeasurementState.FAILED -> FAILED
+        MeasurementState.SUCCESS -> if (rttMs != null && rttMs >= 0) fromPingMs(rttMs) else FAILED
       }
     }
   }
@@ -155,12 +181,27 @@ data class PingResult(
   val testedIp: String,
   val testedPort: Int,
   val avgPingMs: Int?,
-  val jitterMs: Int,
-  val packetLossPercent: Int,
+  val jitterMs: Int?,
+  val packetLossPercent: Int?,
   val status: PingStatus,
-  val stabilityScore: Int,
-  val lastTestedAt: Long
-)
+  val stabilityScore: Int?,
+  val lastTestedAt: Long,
+  val measurementType: MeasurementType = MeasurementType.UNAVAILABLE,
+  val measurementSource: MeasurementSource = MeasurementSource.NONE,
+  val measurementState: MeasurementState = MeasurementState.UNAVAILABLE,
+  val viaRelayPopId: String? = null,
+  val sampleCount: Int? = null,
+  val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
+  val isLegacy: Boolean = false,
+  val errorMessage: String? = null
+) {
+  val hasValidRtt: Boolean
+    get() = !isLegacy &&
+      measurementState == MeasurementState.SUCCESS &&
+      measurementType.isValidForRecommendations &&
+      avgPingMs != null &&
+      avgPingMs >= 0
+}
 
 @Immutable
 data class SdrPopWithPing(
@@ -180,8 +221,13 @@ data class SdrPopWithPing(
 data class PingHistoryPoint(
   val timestampMillis: Long,
   val pingMs: Int?,
-  val jitterMs: Int,
-  val packetLossPercent: Int
+  val jitterMs: Int?,
+  val packetLossPercent: Int?,
+  val measurementType: MeasurementType = MeasurementType.UNAVAILABLE,
+  val measurementState: MeasurementState = MeasurementState.UNAVAILABLE,
+  val viaRelayPopId: String? = null,
+  val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
+  val isLegacy: Boolean = false
 )
 
 enum class OriginPreset(
@@ -248,11 +294,14 @@ data class StressTestUiState(
   val avgPingMs: Int? = null,
   val maxPingMs: Int? = null,
   val p95PingMs: Int? = null,
-  val jitterMs: Int = 0,
-  val packetLossPercent: Int = 0,
-  val spikeCount: Int = 0,
-  val stabilityScore: Int = 0,
-  val isCompleted: Boolean = false
+  val jitterMs: Int? = null,
+  val packetLossPercent: Int? = null,
+  val spikeCount: Int? = null,
+  val stabilityScore: Int? = null,
+  val isCompleted: Boolean = false,
+  val availabilityState: MeasurementState = MeasurementState.UNAVAILABLE,
+  val measurementType: MeasurementType = MeasurementType.UNAVAILABLE,
+  val statusMessage: String? = null
 ) {
   val progressFraction: Float
     get() = if (totalSec <= 0) 0f else (elapsedSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f)
@@ -282,9 +331,12 @@ data class RoutePopMetric(
   val titleFa: String,
   val flag: String,
   val avgPingMs: Int?,
-  val jitterMs: Int,
-  val packetLossPercent: Int,
-  val stabilityScore: Int
+  val jitterMs: Int?,
+  val packetLossPercent: Int?,
+  val stabilityScore: Int?,
+  val measurementType: MeasurementType = MeasurementType.UNAVAILABLE,
+  val viaRelayPopId: String? = null,
+  val isLegacy: Boolean = false
 )
 
 @Immutable
@@ -300,7 +352,9 @@ data class RouteSnapshot(
   val bestPingMs: Int?,
   val avgTop5PingMs: Int?,
   val reachableCount: Int,
-  val metrics: List<RoutePopMetric>
+  val metrics: List<RoutePopMetric>,
+  val measurementType: MeasurementType = MeasurementType.UNAVAILABLE,
+  val isLegacy: Boolean = false
 )
 
 @Immutable
@@ -319,7 +373,9 @@ data class PopRouteDelta(
 enum class ComparisonWinner {
   BASELINE,
   CANDIDATE,
-  TIE
+  TIE,
+  INCOMPATIBLE,
+  INSUFFICIENT_DATA
 }
 
 @Immutable
@@ -336,10 +392,14 @@ data class RouteComparisonSummary(
 data class SmartRecommendation(
   val pop: SdrPopWithPing,
   val expectedPingMs: Int,
-  val hourlyStabilityScore: Int,
+  /** App-defined heuristic stability score (0..100). Null when jitter or packet loss is unavailable. NOT an official Valve metric. */
+  val hourlyStabilityScore: Int?,
   val sampleCount: Int,
   val targetHour: Int,
   val usedHourWindow: Boolean,
-  val deltaFrom24hMs: Int
+  val deltaFrom24hMs: Int,
+  val measurementType: MeasurementType,
+  val confidence: MeasurementConfidence,
+  val viaRelayPopId: String? = null
 )
 

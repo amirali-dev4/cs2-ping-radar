@@ -69,9 +69,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.core.model.MeasurementState
 import com.example.core.model.OriginPreset
 import com.example.core.model.SdrPopWithPing
 import com.example.core.util.NumberFormatter
+import com.example.features.home.MeasurementTypePill
 import com.example.features.radar.RadarUiState
 import com.example.shared.AnimatedPingDisplay
 import com.example.shared.CyberBackground
@@ -224,10 +226,11 @@ fun WorldMapScreen(
         }
       }
 
-      // Legend Row + Zoom Indicator
+      // Legend Row
       Row(
         modifier = Modifier
           .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
           .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -241,8 +244,16 @@ fun WorldMapScreen(
           label = stringResource(R.string.map_legend_high)
         )
         LegendItem(
+          color = colors.accentOrange,
+          label = stringResource(R.string.status_stale)
+        )
+        LegendItem(
+          color = colors.accentPurple,
+          label = stringResource(R.string.map_legend_unavailable)
+        )
+        LegendItem(
           color = colors.accentRed,
-          label = stringResource(R.string.map_legend_timeout)
+          label = stringResource(R.string.status_failed)
         )
       }
 
@@ -530,7 +541,7 @@ private fun MapPopOverlayCard(
           )
         }
         AnimatedPingDisplay(
-          pingMs = ping?.avgPingMs,
+          pingMs = if (ping?.hasValidRtt == true) ping.avgPingMs else null,
           status = item.effectiveStatus,
           usePersianDigits = usePersianDigits,
           fontSize = 26.sp
@@ -552,21 +563,35 @@ private fun MapPopOverlayCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
-        PingStatusChip(status = item.effectiveStatus)
-        if (ping != null) {
-          val lossPart = if (ping.packetLossPercent > 0) {
-            "  •  ${stringResource(R.string.detail_packet_loss)}: ${
-              NumberFormatter.formatInt(ping.packetLossPercent, usePersianDigits)
-            }${stringResource(R.string.unit_percent)}"
-          } else {
-            ""
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          PingStatusChip(status = item.effectiveStatus)
+          if (ping != null && ping.measurementState != MeasurementState.UNAVAILABLE) {
+            MeasurementTypePill(
+              type = ping.measurementType,
+              viaRelayPopId = ping.viaRelayPopId,
+              isLegacy = ping.isLegacy
+            )
           }
+        }
+        val metricParts = buildList {
+          ping?.jitterMs?.let {
+            add("${stringResource(R.string.detail_jitter)}: ${NumberFormatter.formatInt(it, usePersianDigits)} ${stringResource(R.string.unit_ms)}")
+          }
+          ping?.packetLossPercent?.let {
+            if (it > 0) {
+              add("${stringResource(R.string.detail_packet_loss)}: ${NumberFormatter.formatInt(it, usePersianDigits)}${stringResource(R.string.unit_percent)}")
+            }
+          }
+          ping?.stabilityScore?.let {
+            add("${stringResource(R.string.detail_stability_score)}: ${NumberFormatter.formatInt(it, usePersianDigits)}${stringResource(R.string.unit_percent)}")
+          }
+        }
+        if (metricParts.isNotEmpty()) {
           Text(
-            text = "${stringResource(R.string.detail_jitter)}: ${
-              NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)
-            } ${stringResource(R.string.unit_ms)}$lossPart  •  ${stringResource(R.string.detail_stability_score)}: ${
-              NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)
-            }${stringResource(R.string.unit_percent)}",
+            text = metricParts.joinToString("  •  "),
             style = MaterialTheme.typography.labelSmall,
             color = colors.textSecondary
           )

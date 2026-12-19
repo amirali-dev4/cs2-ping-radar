@@ -228,10 +228,10 @@ fun CS2PingRadarApp(
               }
             }
             is RadarToast.ScanDone -> {
-              RadarHaptics.performSuccessPattern(localizedContext)
               val best = toast.bestPop
               val ping = best?.pingResult?.avgPingMs
-              if (best != null && ping != null) {
+              if (best != null && ping != null && best.pingResult.hasValidRtt) {
+                RadarHaptics.performSuccessPattern(localizedContext)
                 localizedContext.getString(
                   R.string.scan_completed_toast,
                   best.pop.localizedDisplayTitle(activeLocale.isPersian),
@@ -428,7 +428,7 @@ fun CS2PingRadarApp(
                 composable(RadarRoutes.COMPARE) {
                   RouteCompareScreen(
                     snapshots = uiState.routeSnapshots,
-                    hasScannedPops = uiState.allPops.any { it.pingResult != null },
+                    hasScannedPops = uiState.allPops.any { it.pingResult?.hasValidRtt == true },
                     usePersianDigits = uiState.preferences.usePersianDigits,
                     onSaveSnapshot = viewModel::saveRouteSnapshot,
                     onDeleteSnapshot = viewModel::deleteRouteSnapshot,

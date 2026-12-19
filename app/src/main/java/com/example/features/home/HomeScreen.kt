@@ -241,6 +241,8 @@ fun HomeScreen(
             ) {
               BestPopHeroCard(
                 bestPop = uiState.bestPop,
+                measurementCapability = uiState.measurementCapability,
+                recommendationOutcome = uiState.recommendationOutcome,
                 isPersian = localeInfo.isPersian,
                 usePersianDigits = uiState.preferences.usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }
@@ -296,6 +298,8 @@ fun HomeScreen(
             item(key = "best_hero", span = { GridItemSpan(2) }) {
               BestPopHeroCard(
                 bestPop = uiState.bestPop,
+                measurementCapability = uiState.measurementCapability,
+                recommendationOutcome = uiState.recommendationOutcome,
                 isPersian = localeInfo.isPersian,
                 usePersianDigits = usePersianDigits,
                 onClick = { item -> onPopClick(item.pop.id) }

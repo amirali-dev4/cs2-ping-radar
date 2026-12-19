@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.model.MeasurementState
 import com.example.core.model.StressTestUiState
 import com.example.core.util.NumberFormatter
 import com.example.shared.GlassCard
@@ -60,6 +61,7 @@ fun LiveStressTestCard(
 ) {
   val colors = LocalRadarColors.current
   val samples = stressState.samples
+  val isUnavailable = stressState.availabilityState == MeasurementState.UNAVAILABLE && !stressState.isRunning && samples.isEmpty()
 
   GlassCard(
     modifier = modifier
@@ -104,12 +106,12 @@ fun LiveStressTestCard(
           }
           Spacer(modifier = Modifier.height(6.dp))
           Text(
-            text = stringResource(R.string.stress_title),
+            text = stringResource(if (isUnavailable) R.string.stress_unavailable_title else R.string.stress_title),
             style = MaterialTheme.typography.titleMedium,
             color = colors.textPrimary
           )
           Text(
-            text = stringResource(R.string.stress_subtitle),
+            text = stringResource(if (isUnavailable) R.string.stress_unavailable_body else R.string.stress_subtitle),
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
           )
@@ -119,6 +121,7 @@ fun LiveStressTestCard(
 
         Button(
           onClick = { if (stressState.isRunning) onStop() else onStart() },
+          enabled = !isUnavailable || stressState.isRunning,
           shape = RoundedCornerShape(14.dp),
           colors = ButtonDefaults.buttonColors(
             containerColor = if (stressState.isRunning) colors.accentRed else colors.accentCyan,
@@ -149,7 +152,7 @@ fun LiveStressTestCard(
             .fillMaxWidth()
             .height(5.dp)
             .clip(CircleShape),
-          color = if (stressState.spikeCount > 0) colors.accentYellow else colors.accentCyan,
+          color = if ((stressState.spikeCount ?: 0) > 0) colors.accentYellow else colors.accentCyan,
           trackColor = colors.glassSurfaceElevated
         )
       }
@@ -160,12 +163,16 @@ fun LiveStressTestCard(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(110.dp),
+            .height(if (isUnavailable) 48.dp else 110.dp),
           contentAlignment = Alignment.Center
         ) {
           Text(
-            text = stringResource(R.string.stress_empty_hint),
-            style = MaterialTheme.typography.bodyMedium,
+            text = if (isUnavailable) {
+              stressState.statusMessage ?: stringResource(R.string.ping_unavailable)
+            } else {
+              stringResource(R.string.stress_empty_hint)
+            },
+            style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
           )
         }
@@ -289,13 +296,21 @@ fun LiveStressTestCard(
           )
           StressMetricItem(
             label = stringResource(R.string.stress_spikes),
-            value = NumberFormatter.formatInt(stressState.spikeCount, usePersianDigits),
-            color = if (stressState.spikeCount > 0) colors.accentYellow else colors.accentGreen
+            value = stressState.spikeCount?.let { NumberFormatter.formatInt(it, usePersianDigits) } ?: "--",
+            color = when {
+              stressState.spikeCount == null -> colors.textSecondary
+              stressState.spikeCount > 0 -> colors.accentYellow
+              else -> colors.accentGreen
+            }
           )
           StressMetricItem(
             label = stringResource(R.string.detail_packet_loss),
-            value = "${NumberFormatter.formatInt(stressState.packetLossPercent, usePersianDigits)}%",
-            color = if (stressState.packetLossPercent > 0) colors.accentRed else colors.accentGreen
+            value = stressState.packetLossPercent?.let { "${NumberFormatter.formatInt(it, usePersianDigits)}%" } ?: "--",
+            color = when {
+              stressState.packetLossPercent == null -> colors.textSecondary
+              stressState.packetLossPercent > 0 -> colors.accentRed
+              else -> colors.accentGreen
+            }
           )
         }
       }

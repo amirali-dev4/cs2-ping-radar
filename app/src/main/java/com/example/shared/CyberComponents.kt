@@ -652,8 +652,11 @@ fun AnimatedPingDisplay(
   val displayFont = remember(usePersianDigits) { numericDisplayFont(usePersianDigits) }
 
   val text = when {
-    status == PingStatus.PROBING -> "…"
+    status == PingStatus.PROBING || status == PingStatus.INITIALIZING -> "…"
     status == PingStatus.UNTESTED -> stringResource(R.string.ping_untested)
+    status == PingStatus.UNAVAILABLE -> stringResource(R.string.ping_unavailable)
+    status == PingStatus.FAILED -> stringResource(R.string.status_failed)
+    status == PingStatus.STALE && pingMs == null -> stringResource(R.string.status_stale)
     pingMs == null -> stringResource(R.string.ping_timeout)
     else -> NumberFormatter.formatInt(animatedPing, usePersianDigits)
   }
@@ -681,9 +684,15 @@ fun AnimatedPingDisplay(
       color = animatedBaseColor,
       fontFamily = displayFont,
       fontWeight = FontWeight.Bold,
-      fontSize = fontSize
+      fontSize = if (pingMs == null && status == PingStatus.UNAVAILABLE) fontSize * 0.72f else fontSize
     )
-    if (showUnit && pingMs != null && status != PingStatus.PROBING && status != PingStatus.UNTESTED) {
+    if (showUnit && pingMs != null &&
+      status != PingStatus.PROBING &&
+      status != PingStatus.INITIALIZING &&
+      status != PingStatus.UNTESTED &&
+      status != PingStatus.UNAVAILABLE &&
+      status != PingStatus.FAILED
+    ) {
       Spacer(modifier = Modifier.width(3.dp))
       Text(
         text = stringResource(R.string.unit_ms),
@@ -709,6 +718,10 @@ fun PingStatusChip(
     PingStatus.HIGH -> R.string.status_high
     PingStatus.OFFLINE -> R.string.status_offline
     PingStatus.PROBING -> R.string.status_probing
+    PingStatus.INITIALIZING -> R.string.status_initializing
+    PingStatus.STALE -> R.string.status_stale
+    PingStatus.FAILED -> R.string.status_failed
+    PingStatus.UNAVAILABLE -> R.string.status_unavailable
     PingStatus.UNTESTED -> R.string.ping_untested
   }
 

@@ -14,16 +14,18 @@
     <string name="onboarding_get_started">Launch Radar</string>
     <string name="onboarding_title_1">Official Valve SDR Radar</string>
     <string name="onboarding_desc_1">These are Valve\'s official routing servers for CS2. Your ping to these relays determines your actual in-game latency.</string>
-    <string name="onboarding_title_2">Precision UDP Relay Probing</string>
-    <string name="onboarding_desc_2">Measure real UDP round-trip latency directly to Steam Datagram Relay POPs with 3-sample averaging, jitter, and packet loss.</string>
+    <string name="onboarding_title_2">Honest Measurement Architecture</string>
+    <string name="onboarding_desc_2">Separates official Valve SDR metadata (GetSDRConfig) from runtime RTT measurement, never fabricating pings, jitter, or packet loss.</string>
     <string name="onboarding_title_3">Live SDR Map &amp; 24h Telemetry</string>
     <string name="onboarding_desc_3">Visualize routing arcs to global Valve POPs on a neon world map and track 24-hour stability charts.</string>
 
     <!-- Home -->
-    <string name="home_sdr_info_banner">These are Valve\'s official routing servers for CS2. Your ping to these relays determines your actual in-game latency.</string>
+    <string name="home_sdr_info_banner">Official CS2 relay metadata from Valve GetSDRConfig. Production SDR RTT requires Steamworks SDK ISteamNetworkingUtils runtime.</string>
     <string name="home_best_pop_badge">BEST SDR POP FOR YOU</string>
     <string name="home_best_pop_empty_title">Ready to Scan Valve SDR POPs</string>
-    <string name="home_best_pop_empty_subtitle">Tap Start Ping Test to probe live UDP latency to official CS2 routing relays.</string>
+    <string name="home_best_pop_empty_subtitle">Tap Start Ping Test to check measurement availability for official CS2 POPs.</string>
+    <string name="home_best_pop_unavailable_title">Official SDR RTT Unavailable</string>
+    <string name="home_best_pop_unavailable_subtitle">Official POP latency requires Steamworks SDK ISteamNetworkingUtils on a partner-authorized runtime. Relay metadata is loaded without fabricated pings.</string>
     <string name="home_start_ping_test">Start Ping Test</string>
     <string name="home_scanning_button">Scanning...</string>
     <string name="home_scan_complete">Scan Complete</string>
@@ -55,12 +57,46 @@
     <string name="unit_percent">%</string>
     <string name="ping_untested">--</string>
     <string name="ping_timeout">Timeout</string>
+    <string name="ping_unavailable">N/A</string>
     <string name="status_optimal">Optimal</string>
     <string name="status_good">Good</string>
     <string name="status_fair">Fair</string>
     <string name="status_high">High</string>
     <string name="status_offline">Offline</string>
     <string name="status_probing">Probing…</string>
+    <string name="status_initializing">Initializing…</string>
+    <string name="status_stale">Stale</string>
+    <string name="status_failed">Failed</string>
+    <string name="status_unavailable">Unavailable</string>
+
+    <!-- Measurement Types & Confidence -->
+    <string name="measurement_type_direct_pop">Direct POP RTT</string>
+    <string name="measurement_type_relayed_dc">Relayed Datacenter RTT</string>
+    <string name="measurement_type_relayed_via">Relayed via %1$s</string>
+    <string name="measurement_type_game_server">Game Server RTT</string>
+    <string name="measurement_type_legacy_a2s">Legacy A2S (Invalid for SDR)</string>
+    <string name="measurement_type_unavailable">No SDR RTT Provider</string>
+    <string name="confidence_label">Confidence</string>
+    <string name="confidence_high">High</string>
+    <string name="confidence_medium">Medium</string>
+    <string name="confidence_low">Low</string>
+    <string name="confidence_none">None</string>
+    <string name="detail_heuristic_note">App heuristic (not an official Valve metric)</string>
+    <string name="detail_via_relay">Via Relay POP</string>
+    <string name="detail_legacy_history_notice">Includes legacy pre-refactor A2S entries (excluded from recommendations).</string>
+    <string name="detail_unavailable_reason">Real Valve SDR RTT requires Steamworks SDK ISteamNetworkingUtils and Valve partner access. Standalone open-source GameNetworkingSockets on Android cannot query Valve\'s production SDR backbone.</string>
+    <string name="measurement_unavailable_toast">Official Valve SDR measurement is unavailable on standalone Android (Steamworks SDK runtime required).</string>
+    <string name="measurement_initializing_toast">SDR relay network measurement is still initializing. Try again shortly.</string>
+    <string name="measurement_failed_toast">Measurement failed for %1$s</string>
+    <string name="compare_winner_incompatible">Incompatible measurement types or legacy data — cannot compare</string>
+    <string name="compare_winner_insufficient">Insufficient valid data to compare</string>
+    <string name="compare_no_valid_measurements">No valid non-legacy measurements available to save</string>
+    <string name="stress_unavailable_title">Live SDR Stress Test Unavailable</string>
+    <string name="stress_unavailable_body">Sending A2S_INFO packets to Valve SDR relays does not measure CS2 latency. A valid Steamworks ISteamNetworkingUtils runtime or compatible game-server probe is required.</string>
+    <string name="settings_measurement_status_label">SDR Measurement Engine</string>
+    <string name="settings_measurement_status_unavailable">Unavailable on standalone Android (Steamworks SDK ISteamNetworkingUtils required)</string>
+    <string name="settings_measurement_status_available">Active (%1$s)</string>
+    <string name="map_legend_unavailable">Unavailable / Untested</string>
 
     <!-- Map View -->
     <string name="map_title">Valve SDR Global Map</string>
@@ -95,8 +131,8 @@
     <string name="detail_pop_code">POP Code</string>
     <string name="detail_pop_region">POP / Region</string>
     <string name="detail_relay_count">Available Relays</string>
-    <string name="detail_protocol">Probe Protocol</string>
-    <string name="detail_protocol_udp_value">UDP (DatagramSocket)</string>
+    <string name="detail_protocol">Measurement Method</string>
+    <string name="detail_protocol_udp_value">ISteamNetworkingUtils (Unavailable)</string>
     <string name="detail_chart_title">24-Hour Ping History</string>
     <string name="detail_chart_empty">Run a few tests to populate the 24h ping curve.</string>
     <string name="detail_chart_min">Min</string>
@@ -122,9 +158,9 @@
     <string name="settings_persian_digits">Persian Numerals (۰-۹)</string>
     <string name="settings_persian_digits_desc">Display ping and metrics using Persian digits</string>
 
-    <string name="settings_section_radar">Radar &amp; UDP Probe Engine</string>
+    <string name="settings_section_radar">Radar &amp; Measurement Engine</string>
     <string name="settings_auto_refresh">Auto-Refresh Scan</string>
-    <string name="settings_auto_refresh_desc">Periodically re-probe all Valve SDR POPs via UDP</string>
+    <string name="settings_auto_refresh_desc">Periodically refresh when a valid measurement provider is available</string>
     <string name="settings_refresh_interval">Refresh Interval</string>
     <string name="settings_interval_seconds">%1$s sec</string>
 

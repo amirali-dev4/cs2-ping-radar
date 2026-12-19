@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.PingHistoryPoint
 import com.example.core.model.SdrPopWithPing
 import com.example.core.model.StressTestUiState
@@ -206,7 +209,7 @@ fun ServerDetailScreen(
         // Hero Latency + Tested Relay Info Card
         GlassCard(
           modifier = Modifier.fillMaxWidth(),
-          glowColor = pingMsColor(ping?.avgPingMs, colors.isDark),
+          glowColor = pingMsColor(if (ping?.hasValidRtt == true) ping.avgPingMs else null, colors.isDark),
           elevated = true
         ) {
           Column(modifier = Modifier.padding(20.dp)) {
@@ -223,7 +226,7 @@ fun ServerDetailScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 AnimatedPingDisplay(
-                  pingMs = ping?.avgPingMs,
+                  pingMs = if (ping?.hasValidRtt == true) ping.avgPingMs else null,
                   status = popWithPing.effectiveStatus,
                   usePersianDigits = usePersianDigits,
                   fontSize = 46.sp,
@@ -231,7 +234,7 @@ fun ServerDetailScreen(
                 )
               }
               StabilityRingGauge(
-                score = ping?.stabilityScore ?: 0,
+                score = ping?.stabilityScore,
                 usePersianDigits = usePersianDigits
               )
             }
@@ -274,15 +277,65 @@ fun ServerDetailScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            InfoMetricBox(
-              label = stringResource(R.string.detail_protocol),
-              value = stringResource(R.string.detail_protocol_udp_value),
-              modifier = Modifier.fillMaxWidth()
-            )
+            val methodLabel = when {
+              ping == null || ping.measurementType == MeasurementType.UNAVAILABLE ->
+                stringResource(R.string.detail_protocol_udp_value)
+              ping.isLegacy || ping.measurementType == MeasurementType.LEGACY_EXPERIMENTAL_A2S ->
+                stringResource(R.string.measurement_type_legacy_a2s)
+              ping.measurementType == MeasurementType.DIRECT_POP_RTT ->
+                stringResource(R.string.measurement_type_direct_pop)
+              ping.measurementType == MeasurementType.RELAYED_DATACENTER_RTT ->
+                stringResource(R.string.measurement_type_relayed_dc)
+              ping.measurementType == MeasurementType.GAME_SERVER_RTT ->
+                stringResource(R.string.measurement_type_game_server)
+              else -> stringResource(R.string.measurement_type_unavailable)
+            }
+            val confidenceLabel = when (ping?.confidence ?: MeasurementConfidence.NONE) {
+              MeasurementConfidence.HIGH -> stringResource(R.string.confidence_high)
+              MeasurementConfidence.MEDIUM -> stringResource(R.string.confidence_medium)
+              MeasurementConfidence.LOW -> stringResource(R.string.confidence_low)
+              MeasurementConfidence.NONE -> stringResource(R.string.confidence_none)
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+              InfoMetricBox(
+                label = stringResource(R.string.detail_protocol),
+                value = methodLabel,
+                modifier = Modifier.weight(1.2f)
+              )
+              InfoMetricBox(
+                label = stringResource(R.string.confidence_label),
+                value = confidenceLabel,
+                modifier = Modifier.weight(0.6f)
+              )
+            }
+
+            if (ping?.measurementType == MeasurementType.RELAYED_DATACENTER_RTT &&
+              !ping.viaRelayPopId.isNullOrBlank()
+            ) {
+              Spacer(modifier = Modifier.height(10.dp))
+              InfoMetricBox(
+                label = stringResource(R.string.detail_via_relay),
+                value = ping.viaRelayPopId.uppercase(),
+                modifier = Modifier.fillMaxWidth()
+              )
+            }
+
+            if (ping == null || ping.measurementState == MeasurementState.UNAVAILABLE) {
+              Spacer(modifier = Modifier.height(10.dp))
+              Text(
+                text = stringResource(R.string.detail_unavailable_reason),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+              )
+            }
           }
         }
 
-        // Stability Metrics Row (Jitter + Packet Loss)
+        // Stability Metrics Row (Jitter + Packet Loss + Custom Heuristic Stability)
         GlassCard(modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.padding(18.dp)) {
             Text(
@@ -297,32 +350,36 @@ fun ServerDetailScreen(
             ) {
               StatColumn(
                 label = stringResource(R.string.detail_jitter),
-                value = if (ping != null) {
-                  "${NumberFormatter.formatInt(ping.jitterMs, usePersianDigits)} ${stringResource(R.string.unit_ms)}"
-                } else {
-                  stringResource(R.string.ping_untested)
-                },
-                accent = colors.accentCyan
+                value = ping?.jitterMs?.let {
+                  "${NumberFormatter.formatInt(it, usePersianDigits)} ${stringResource(R.string.unit_ms)}"
+                } ?: stringResource(R.string.ping_untested),
+                accent = if (ping?.jitterMs != null) colors.accentCyan else colors.textSecondary
               )
               StatColumn(
                 label = stringResource(R.string.detail_packet_loss),
-                value = if (ping != null) {
-                  "${NumberFormatter.formatInt(ping.packetLossPercent, usePersianDigits)}${stringResource(R.string.unit_percent)}"
-                } else {
-                  stringResource(R.string.ping_untested)
-                },
-                accent = if ((ping?.packetLossPercent ?: 0) > 0) colors.accentRed else colors.accentGreen
+                value = ping?.packetLossPercent?.let {
+                  "${NumberFormatter.formatInt(it, usePersianDigits)}${stringResource(R.string.unit_percent)}"
+                } ?: stringResource(R.string.ping_untested),
+                accent = when {
+                  ping?.packetLossPercent == null -> colors.textSecondary
+                  ping.packetLossPercent > 0 -> colors.accentRed
+                  else -> colors.accentGreen
+                }
               )
               StatColumn(
                 label = stringResource(R.string.detail_stability_score),
-                value = if (ping != null) {
-                  "${NumberFormatter.formatInt(ping.stabilityScore, usePersianDigits)}${stringResource(R.string.unit_percent)}"
-                } else {
-                  stringResource(R.string.ping_untested)
-                },
-                accent = colors.accentPurple
+                value = ping?.stabilityScore?.let {
+                  "${NumberFormatter.formatInt(it, usePersianDigits)}${stringResource(R.string.unit_percent)}"
+                } ?: stringResource(R.string.ping_untested),
+                accent = if (ping?.stabilityScore != null) colors.accentPurple else colors.textSecondary
               )
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+              text = stringResource(R.string.detail_heuristic_note),
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.textSecondary
+            )
           }
         }
 
@@ -452,12 +509,13 @@ private fun StatColumn(
 
 @Composable
 private fun StabilityRingGauge(
-  score: Int,
+  score: Int?,
   usePersianDigits: Boolean
 ) {
   val colors = LocalRadarColors.current
-  val sweep = (score.coerceIn(0, 100) / 100f) * 360f
+  val sweep = if (score != null) (score.coerceIn(0, 100) / 100f) * 360f else 0f
   val ringColor = when {
+    score == null -> colors.textSecondary.copy(alpha = 0.35f)
     score >= 80 -> colors.accentGreen
     score >= 55 -> colors.accentYellow
     else -> colors.accentRed
@@ -478,23 +536,26 @@ private fun StabilityRingGauge(
         size = Size(size.width - stroke, size.height - stroke),
         topLeft = Offset(stroke / 2f, stroke / 2f)
       )
-      drawArc(
-        color = ringColor,
-        startAngle = -90f,
-        sweepAngle = sweep,
-        useCenter = false,
-        style = Stroke(width = stroke, cap = StrokeCap.Round),
-        size = Size(size.width - stroke, size.height - stroke),
-        topLeft = Offset(stroke / 2f, stroke / 2f)
-      )
+      if (sweep > 0f) {
+        drawArc(
+          color = ringColor,
+          startAngle = -90f,
+          sweepAngle = sweep,
+          useCenter = false,
+          style = Stroke(width = stroke, cap = StrokeCap.Round),
+          size = Size(size.width - stroke, size.height - stroke),
+          topLeft = Offset(stroke / 2f, stroke / 2f)
+        )
+      }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
       Text(
-        text = "${NumberFormatter.formatInt(score, usePersianDigits)}%",
+        text = score?.let { "${NumberFormatter.formatInt(it, usePersianDigits)}%" }
+          ?: stringResource(R.string.ping_untested),
         fontFamily = numericDisplayFont(usePersianDigits),
         fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
-        color = colors.textPrimary
+        color = if (score != null) colors.textPrimary else colors.textSecondary
       )
       Text(
         text = stringResource(R.string.detail_stability_score),
@@ -513,7 +574,12 @@ private fun PingHistoryChartCard(
 ) {
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
-  val validPoints = remember(history) { history.filter { it.pingMs != null } }
+  val hasLegacyHistory = remember(history) { history.any { it.isLegacy } }
+  // Never mix official SDR points and legacy pre-refactor A2S points on the same curve.
+  val validPoints = remember(history) {
+    val official = history.filter { !it.isLegacy && it.measurementState == MeasurementState.SUCCESS && it.pingMs != null }
+    if (official.isNotEmpty()) official else history.filter { it.pingMs != null }
+  }
   var selectedIdx by remember(validPoints) { mutableStateOf<Int?>(null) }
 
   GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -537,9 +603,18 @@ private fun PingHistoryChartCard(
               NumberFormatter.formatShortTime(inspected.timestampMillis, localeInfo.locale, usePersianDigits)
             }",
             style = MaterialTheme.typography.labelMedium,
-            color = colors.accentCyan
+            color = if (inspected.isLegacy) colors.accentOrange else colors.accentCyan
           )
         }
+      }
+
+      if (hasLegacyHistory) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = stringResource(R.string.detail_legacy_history_notice),
+          style = MaterialTheme.typography.labelSmall,
+          color = colors.accentOrange
+        )
       }
 
       Spacer(modifier = Modifier.height(14.dp))

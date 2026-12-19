@@ -1,13 +1,18 @@
 package com.example.core.network
 
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementConfidence
+import com.example.core.model.MeasurementResult
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
 import com.example.core.model.SdrPop
 import com.example.core.model.StressSample
 import com.example.core.model.StressTestUiState
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,7 +29,12 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 sealed interface ScanEvent {
+  data class ProviderUnavailable(
+    val capability: MeasurementCapability
+  ) : ScanEvent
+
   data class PopStarted(val pop: SdrPop) : ScanEvent
+
   data class PopCompleted(
     val pop: SdrPop,
     val result: PingResult,
@@ -34,103 +44,65 @@ sealed interface ScanEvent {
 }
 
 /**
- * Executes 3-sample UDP probes (2,000ms timeout) targeting Valve SDR relay IP:Port endpoints
- * off the main thread and computes average RTT, jitter, packet loss, and stability score.
+ * Coordinates POP latency measurements strictly through an explicit [PopMeasurementProvider].
+ *
+ * Architectural guarantees:
+ * - Never sends `A2S_INFO` packets to Valve SDR relays.
+ * - Never treats ICMP errors as valid RTT.
+ * - Never fabricates jitter, packet loss, or stability score as `0` when unavailable.
+ * - Separates latency quality tier ([PingStatus]), stability heuristic ([calculateStabilityScore]),
+ *   packet loss, and [MeasurementConfidence].
+ *
+ * Custom metric formulas (app-defined heuristics — NOT official Valve metrics):
+ * - **Latency quality tier** (`PingStatus.fromPingMs`):
+ *   `<= 40ms` OPTIMAL, `41..80ms` GOOD, `81..120ms` FAIR, `> 120ms` HIGH.
+ * - **Jitter** (`calculateJitter`): mean absolute difference between consecutive valid RTT samples.
+ *   Returns `null` when fewer than 2 valid samples are present.
+ * - **Custom Stability Score** (`calculateStabilityScore`):
+ *   Requires BOTH non-null `jitterMs` AND non-null `packetLossPercent`; returns `null` otherwise.
+ *   Formula: `clamp(round(100 - lossPenalty - jitterPenalty), 5, 100)`, where
+ *   `lossPenalty = packetLossPercent * 1.55`, and
+ *   `jitterPenalty` is piecewise: `0..5ms -> j * 1.2`, `6..15ms -> 6 + (j-5) * 2.0`,
+ *   `16..30ms -> 26 + (j-15) * 1.6`, `>30ms -> 50 + (j-30) * 1.5`.
+ *   (`0ms` jitter and `0%` loss yields `100`.)
  */
 class PingEngine(
-  private val prober: UdpProber = RealUdpProber(),
+  private val measurementProvider: PopMeasurementProvider = ValveSdrMeasurementProvider(),
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-  private val samplesPerPop: Int = DEFAULT_SAMPLES,
-  private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
-  private val maxConcurrency: Int = DEFAULT_CONCURRENCY,
-  private val sampleSpacingMs: Long = DEFAULT_SAMPLE_SPACING_MS
+  private val maxConcurrency: Int = DEFAULT_CONCURRENCY
 ) {
+
+  val capability: MeasurementCapability
+    get() = measurementProvider.capability
 
   suspend fun probePop(
     pop: SdrPop,
     nowMillis: Long = System.currentTimeMillis()
   ): PingResult = withContext(ioDispatcher) {
-    val relays = pop.relays
-    if (relays.isEmpty()) {
-      return@withContext PingResult(
-        popId = pop.id,
-        testedIp = "",
-        testedPort = 0,
-        avgPingMs = null,
-        jitterMs = 0,
-        packetLossPercent = 100,
-        status = PingStatus.OFFLINE,
-        stabilityScore = 0,
-        lastTestedAt = nowMillis
-      )
-    }
-
-    val samples = ArrayList<Int>(samplesPerPop)
-    var failures = 0
-    var activeRelay = relays.first()
-
-    val firstRtt = prober.probeUdpOnce(
-      ip = activeRelay.ip,
-      port = activeRelay.port,
-      timeoutMs = timeoutMs
-    )
-    if (firstRtt != null) {
-      samples.add(firstRtt)
-    } else if (relays.size > 1) {
-      var fallbackRtt: Int? = null
-      for (candidate in relays.drop(1).take(MAX_RELAY_FALLBACKS)) {
-        val rtt = prober.probeUdpOnce(
-          ip = candidate.ip,
-          port = candidate.port,
-          timeoutMs = timeoutMs
-        )
-        if (rtt != null) {
-          activeRelay = candidate
-          fallbackRtt = rtt
-          break
-        }
-      }
-      if (fallbackRtt != null) {
-        samples.add(fallbackRtt)
-      } else {
-        failures++
-      }
-    } else {
-      failures++
-    }
-
-    repeat((samplesPerPop - 1).coerceAtLeast(0)) {
-      if (sampleSpacingMs > 0L) {
-        delay(sampleSpacingMs)
-      }
-      val rtt = prober.probeUdpOnce(
-        ip = activeRelay.ip,
-        port = activeRelay.port,
-        timeoutMs = timeoutMs
-      )
-      if (rtt != null) {
-        samples.add(rtt)
-      } else {
-        failures++
-      }
-    }
-
-    computeResult(
-      popId = pop.id,
-      testedIp = activeRelay.ip,
-      testedPort = activeRelay.port,
-      samples = samples,
-      totalSamples = samplesPerPop,
-      failureCount = failures,
-      timestampMillis = nowMillis
-    )
+    val measurement = measurementProvider.measurePop(pop, nowMillis)
+    toPingResult(pop, measurement)
   }
 
   /**
-   * Scans all SDR [pops] concurrently (bounded by [maxConcurrency]) and streams progress events.
+   * Scans all SDR [pops] using [measurementProvider].
+   * If the provider reports `available == false`, immediately emits [ScanEvent.ProviderUnavailable]
+   * without writing fabricated OFFLINE/timeout entries.
    */
   fun scanAll(pops: List<SdrPop>): Flow<ScanEvent> = channelFlow {
     if (pops.isEmpty()) return@channelFlow
+
+    val cap = measurementProvider.capability
+    if (!cap.available) {
+      send(ScanEvent.ProviderUnavailable(cap))
+      return@channelFlow
+    }
+
+    val initState = measurementProvider.initialize()
+    if (initState == MeasurementState.UNAVAILABLE) {
+      send(ScanEvent.ProviderUnavailable(measurementProvider.capability))
+      return@channelFlow
+    }
+
     val semaphore = Semaphore(maxConcurrency)
     val total = pops.size
     var completed = 0
@@ -162,63 +134,63 @@ class PingEngine(
   }
 
   /**
-   * Simulates a continuous 20-second CS2 match connection against [pop] by sending
-   * one UDP probe every [intervalMs] and streaming rolling latency, spikes, P95, and packet loss.
+   * Runs a live sampling test ONLY when [measurementProvider] is actually available.
+   * When unavailable, emits a single honest [MeasurementState.UNAVAILABLE] state with
+   * null metrics and never fabricates spikes or 100% packet loss.
    */
   fun runLiveStressTest(
     pop: SdrPop,
     durationSeconds: Int = DEFAULT_STRESS_DURATION_SEC,
     intervalMs: Long = DEFAULT_STRESS_INTERVAL_MS
   ): Flow<StressTestUiState> = flow {
-    val totalSec = durationSeconds.coerceAtLeast(1)
-    val relays = pop.relays
-    if (relays.isEmpty()) {
+    val cap = measurementProvider.capability
+    if (!cap.available) {
       emit(
         StressTestUiState(
           popId = pop.id,
           isRunning = false,
-          elapsedSec = totalSec,
-          totalSec = totalSec,
-          packetLossPercent = 100,
-          stabilityScore = 0,
-          isCompleted = true
+          elapsedSec = 0,
+          totalSec = durationSeconds.coerceAtLeast(1),
+          availabilityState = MeasurementState.UNAVAILABLE,
+          measurementType = MeasurementType.UNAVAILABLE,
+          statusMessage = cap.reason,
+          isCompleted = false
         )
       )
       return@flow
     }
 
-    var activeRelay = relays.first()
+    val totalSec = durationSeconds.coerceAtLeast(1)
     val samples = ArrayList<StressSample>(totalSec)
     val validPings = ArrayList<Int>(totalSec)
     var failures = 0
     var spikes = 0
+    var observedType = MeasurementType.UNAVAILABLE
+    var lastState = MeasurementState.INITIALIZING
 
     emit(
       StressTestUiState(
         popId = pop.id,
         isRunning = true,
         elapsedSec = 0,
-        totalSec = totalSec
+        totalSec = totalSec,
+        availabilityState = MeasurementState.INITIALIZING,
+        measurementType = cap.supportedTypes.firstOrNull() ?: MeasurementType.UNAVAILABLE
       )
     )
 
     for (sec in 1..totalSec) {
       val iterStartNs = System.nanoTime()
-      var rtt = prober.probeUdpOnce(activeRelay.ip, activeRelay.port, timeoutMs = timeoutMs)
-      if (sec == 1 && rtt == null && relays.size > 1) {
-        for (candidate in relays.drop(1).take(MAX_RELAY_FALLBACKS)) {
-          val fallbackRtt = prober.probeUdpOnce(candidate.ip, candidate.port, timeoutMs = timeoutMs)
-          if (fallbackRtt != null) {
-            activeRelay = candidate
-            rtt = fallbackRtt
-            break
-          }
-        }
+      val measurement = measurementProvider.measurePop(pop)
+      lastState = measurement.state
+      if (measurement.type != MeasurementType.UNAVAILABLE) {
+        observedType = measurement.type
       }
 
+      val rtt = if (measurement.isUsableRtt) measurement.rttMs else null
       val baselineAvg = if (validPings.isNotEmpty()) validPings.average() else null
       val isSpike = when {
-        rtt == null -> true
+        rtt == null -> false
         baselineAvg != null && (rtt - baselineAvg) >= 25.0 -> true
         rtt >= 135 -> true
         else -> false
@@ -226,19 +198,24 @@ class PingEngine(
       if (isSpike) spikes++
       if (rtt != null) {
         validPings.add(rtt)
-      } else {
+      } else if (measurement.state == MeasurementState.FAILED) {
         failures++
       }
 
       samples.add(StressSample(secondIndex = sec, pingMs = rtt, isSpike = isSpike))
 
-      val avg = if (validPings.isNotEmpty()) validPings.average().roundToInt().coerceAtLeast(1) else null
+      val avg = if (validPings.isNotEmpty()) validPings.average().roundToInt() else null
       val min = validPings.minOrNull()
       val max = validPings.maxOrNull()
       val p95 = computeP95(validPings)
       val jitter = calculateJitter(validPings)
-      val lossPct = ((failures.toDouble() / sec.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
-      val stability = if (avg != null) calculateStabilityScore(avg, jitter, lossPct) else 0
+      val countedAttempts = validPings.size + failures
+      val lossPct = if (countedAttempts > 0) {
+        ((failures.toDouble() / countedAttempts.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+      } else {
+        null
+      }
+      val stability = calculateStabilityScore(jitter, lossPct)
       val finished = sec == totalSec
 
       emit(
@@ -254,28 +231,66 @@ class PingEngine(
           p95PingMs = p95,
           jitterMs = jitter,
           packetLossPercent = lossPct,
-          spikeCount = spikes,
+          spikeCount = if (validPings.isNotEmpty()) spikes else null,
           stabilityScore = stability,
-          isCompleted = finished
+          isCompleted = finished,
+          availabilityState = if (validPings.isNotEmpty()) MeasurementState.SUCCESS else lastState,
+          measurementType = observedType,
+          statusMessage = measurement.errorMessage
         )
       )
 
       if (!finished) {
         val elapsedMs = (System.nanoTime() - iterStartNs) / 1_000_000L
-        val remainingDelay = (intervalMs - elapsedMs).coerceAtLeast(120L)
+        val remainingDelay = (intervalMs - elapsedMs).coerceAtLeast(10L)
         delay(remainingDelay)
       }
     }
   }.flowOn(ioDispatcher)
 
+  fun shutdown() {
+    measurementProvider.shutdown()
+  }
+
   companion object {
-    const val DEFAULT_SAMPLES = 3
-    const val DEFAULT_TIMEOUT_MS = 2000
     const val DEFAULT_CONCURRENCY = 4
-    const val DEFAULT_SAMPLE_SPACING_MS = 100L
-    const val MAX_RELAY_FALLBACKS = 2
     const val DEFAULT_STRESS_DURATION_SEC = 20
     const val DEFAULT_STRESS_INTERVAL_MS = 1000L
+
+    fun toPingResult(pop: SdrPop, measurement: MeasurementResult): PingResult {
+      val status = PingStatus.fromMeasurementState(
+        state = measurement.state,
+        rttMs = measurement.rttMs,
+        isLegacy = measurement.isLegacy
+      )
+      val relay = pop.primaryRelay
+      val computedStability = measurement.stabilityScore
+        ?: calculateStabilityScore(measurement.jitterMs, measurement.packetLossPercent)
+
+      return PingResult(
+        popId = pop.id,
+        testedIp = relay?.ip.orEmpty(),
+        testedPort = relay?.port ?: 0,
+        avgPingMs = if (measurement.state == MeasurementState.SUCCESS && measurement.rttMs != null && measurement.rttMs >= 0) {
+          measurement.rttMs
+        } else {
+          null
+        },
+        jitterMs = measurement.jitterMs,
+        packetLossPercent = measurement.packetLossPercent,
+        status = status,
+        stabilityScore = computedStability,
+        lastTestedAt = measurement.timestampMillis,
+        measurementType = measurement.type,
+        measurementSource = measurement.source,
+        measurementState = measurement.state,
+        viaRelayPopId = measurement.viaRelayPopId,
+        sampleCount = measurement.sampleCount,
+        confidence = measurement.confidence,
+        isLegacy = measurement.isLegacy,
+        errorMessage = measurement.errorMessage
+      )
+    }
 
     fun computeP95(values: List<Int>): Int? {
       if (values.isEmpty()) return null
@@ -284,55 +299,12 @@ class PingEngine(
       return sorted[idx]
     }
 
-    fun computeResult(
-      popId: String,
-      testedIp: String,
-      testedPort: Int,
-      samples: List<Int>,
-      totalSamples: Int,
-      failureCount: Int,
-      timestampMillis: Long
-    ): PingResult {
-      val packetLossPercent = if (totalSamples <= 0) {
-        100
-      } else {
-        ((failureCount.toDouble() / totalSamples.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
-      }
-
-      if (samples.isEmpty()) {
-        return PingResult(
-          popId = popId,
-          testedIp = testedIp,
-          testedPort = testedPort,
-          avgPingMs = null,
-          jitterMs = 0,
-          packetLossPercent = 100,
-          status = PingStatus.OFFLINE,
-          stabilityScore = 0,
-          lastTestedAt = timestampMillis
-        )
-      }
-
-      val avgPing = samples.average().roundToInt().coerceAtLeast(1)
-      val jitter = calculateJitter(samples)
-      val status = PingStatus.fromPingMs(avgPing)
-      val stability = calculateStabilityScore(avgPing, jitter, packetLossPercent)
-
-      return PingResult(
-        popId = popId,
-        testedIp = testedIp,
-        testedPort = testedPort,
-        avgPingMs = avgPing,
-        jitterMs = jitter,
-        packetLossPercent = packetLossPercent,
-        status = status,
-        stabilityScore = stability,
-        lastTestedAt = timestampMillis
-      )
-    }
-
-    fun calculateJitter(samples: List<Int>): Int {
-      if (samples.size < 2) return 0
+    /**
+     * Mean absolute consecutive sample delta in ms.
+     * Returns `null` when fewer than 2 valid samples exist (never fabricates `0`).
+     */
+    fun calculateJitter(samples: List<Int>): Int? {
+      if (samples.size < 2) return null
       var totalDiff = 0
       for (i in 1 until samples.size) {
         totalDiff += abs(samples[i] - samples[i - 1])
@@ -340,7 +312,21 @@ class PingEngine(
       return (totalDiff.toDouble() / (samples.size - 1).toDouble()).roundToInt()
     }
 
-    fun calculateStabilityScore(avgPingMs: Int, jitterMs: Int, packetLossPercent: Int): Int {
+    /**
+     * App-defined custom stability heuristic (0..100). NOT an official Valve metric.
+     * Requires BOTH measured [jitterMs] and [packetLossPercent]; returns `null` if either is missing.
+     *
+     * Formula:
+     * - `lossPenalty = packetLossPercent * 1.55`
+     * - `jitterPenalty`:
+     *   - `0..5 ms`: `jitter * 1.2`
+     *   - `6..15 ms`: `6.0 + (jitter - 5) * 2.0`
+     *   - `16..30 ms`: `26.0 + (jitter - 15) * 1.6`
+     *   - `> 30 ms`: `50.0 + (jitter - 30) * 1.5`
+     * - `score = clamp(round(100 - lossPenalty - jitterPenalty), 5, 100)`
+     */
+    fun calculateStabilityScore(jitterMs: Int?, packetLossPercent: Int?): Int? {
+      if (jitterMs == null || packetLossPercent == null) return null
       val safeLoss = packetLossPercent.coerceIn(0, 100)
       val safeJitter = jitterMs.coerceAtLeast(0)
       val lossPenalty = safeLoss * 1.55
@@ -351,6 +337,28 @@ class PingEngine(
         else -> 50.0 + (safeJitter - 30) * 1.5
       }
       return (100.0 - lossPenalty - jitterPenalty).roundToInt().coerceIn(5, 100)
+    }
+
+    /**
+     * Helper to build a [MeasurementConfidence] label from freshness, sample count, and type.
+     */
+    fun computeConfidence(
+      type: MeasurementType,
+      state: MeasurementState,
+      sampleCount: Int?,
+      ageMillis: Long,
+      maxFreshAgeMillis: Long = (ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS * 1000f).toLong()
+    ): MeasurementConfidence {
+      if (state != MeasurementState.SUCCESS || !type.isValidForRecommendations) {
+        return MeasurementConfidence.NONE
+      }
+      if (ageMillis > maxFreshAgeMillis) return MeasurementConfidence.LOW
+      return when {
+        type.isOfficialSdr && (sampleCount ?: 0) >= 1 -> MeasurementConfidence.HIGH
+        (sampleCount ?: 0) >= 3 -> MeasurementConfidence.HIGH
+        (sampleCount ?: 0) >= 2 -> MeasurementConfidence.MEDIUM
+        else -> MeasurementConfidence.LOW
+      }
     }
   }
 }

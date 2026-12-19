@@ -51,6 +51,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.R
+import com.example.core.model.MeasurementCapability
+import com.example.core.model.MeasurementState
+import com.example.core.model.MeasurementType
+import com.example.core.model.RecommendationOutcome
 import com.example.core.model.SdrPopWithPing
 import com.example.shared.AnimatedPingDisplay
 import com.example.shared.GlassCard
@@ -63,46 +67,57 @@ import kotlin.math.sin
 @Composable
 fun BestPopHeroCard(
   bestPop: SdrPopWithPing?,
+  measurementCapability: MeasurementCapability,
+  recommendationOutcome: RecommendationOutcome,
   isPersian: Boolean,
   usePersianDigits: Boolean,
   onClick: (SdrPopWithPing) -> Unit
 ) {
   val colors = LocalRadarColors.current
+  val showOptimizerBadge = recommendationOutcome is RecommendationOutcome.Available
 
   GlassCard(
     modifier = Modifier
       .fillMaxWidth()
       .testTag("best_pop_card"),
     cornerRadius = 24.dp,
-    glowColor = colors.accentCyan,
+    glowColor = if (bestPop == null && !measurementCapability.available) colors.accentPurple else colors.accentCyan,
     enableShimmer = bestPop != null,
     elevated = true,
     onClick = bestPop?.let { item -> { onClick(item) } }
   ) {
     if (bestPop == null) {
+      val isUnavailable = !measurementCapability.available
+      val badgeColor = if (isUnavailable) colors.accentPurple else colors.accentCyan
       Column(modifier = Modifier.padding(20.dp)) {
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(colors.accentCyan.copy(alpha = 0.16f))
+            .background(badgeColor.copy(alpha = 0.16f))
             .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
           Text(
-            text = stringResource(R.string.home_best_pop_badge),
+            text = stringResource(
+              if (isUnavailable) R.string.measurement_type_unavailable else R.string.home_best_pop_badge
+            ),
             style = MaterialTheme.typography.labelSmall,
-            color = colors.accentCyan,
+            color = badgeColor,
             fontWeight = FontWeight.Bold
           )
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-          text = stringResource(R.string.home_best_pop_empty_title),
+          text = stringResource(
+            if (isUnavailable) R.string.home_best_pop_unavailable_title else R.string.home_best_pop_empty_title
+          ),
           style = MaterialTheme.typography.titleLarge,
           color = colors.textPrimary
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-          text = stringResource(R.string.home_best_pop_empty_subtitle),
+          text = stringResource(
+            if (isUnavailable) R.string.home_best_pop_unavailable_subtitle else R.string.home_best_pop_empty_subtitle
+          ),
           style = MaterialTheme.typography.bodyMedium,
           color = colors.textSecondary
         )
@@ -137,8 +152,18 @@ fun BestPopHeroCard(
               fontWeight = FontWeight.Bold
             )
           }
-          Spacer(modifier = Modifier.height(8.dp))
-          AiRouteOptimizerBadge()
+          if (showOptimizerBadge) {
+            Spacer(modifier = Modifier.height(8.dp))
+            AiRouteOptimizerBadge()
+          }
+          if (ping != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            MeasurementTypePill(
+              type = ping.measurementType,
+              viaRelayPopId = ping.viaRelayPopId,
+              isLegacy = ping.isLegacy
+            )
+          }
           Spacer(modifier = Modifier.height(10.dp))
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -164,7 +189,7 @@ fun BestPopHeroCard(
 
         Column(horizontalAlignment = Alignment.End) {
           AnimatedPingDisplay(
-            pingMs = ping?.avgPingMs,
+            pingMs = if (ping?.hasValidRtt == true) ping.avgPingMs else null,
             status = bestPop.effectiveStatus,
             usePersianDigits = usePersianDigits,
             fontSize = 42.sp
@@ -174,6 +199,51 @@ fun BestPopHeroCard(
         }
       }
     }
+  }
+}
+
+@Composable
+fun MeasurementTypePill(
+  type: MeasurementType,
+  viaRelayPopId: String?,
+  isLegacy: Boolean,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val label = when {
+    isLegacy || type == MeasurementType.LEGACY_EXPERIMENTAL_A2S ->
+      stringResource(R.string.measurement_type_legacy_a2s)
+    type == MeasurementType.RELAYED_DATACENTER_RTT && !viaRelayPopId.isNullOrBlank() ->
+      stringResource(R.string.measurement_type_relayed_via, viaRelayPopId.uppercase())
+    type == MeasurementType.RELAYED_DATACENTER_RTT ->
+      stringResource(R.string.measurement_type_relayed_dc)
+    type == MeasurementType.DIRECT_POP_RTT ->
+      stringResource(R.string.measurement_type_direct_pop)
+    type == MeasurementType.GAME_SERVER_RTT ->
+      stringResource(R.string.measurement_type_game_server)
+    else -> stringResource(R.string.measurement_type_unavailable)
+  }
+  val tint = when {
+    isLegacy || type == MeasurementType.LEGACY_EXPERIMENTAL_A2S -> colors.accentOrange
+    type == MeasurementType.DIRECT_POP_RTT -> colors.accentCyan
+    type == MeasurementType.RELAYED_DATACENTER_RTT -> colors.accentPurple
+    type == MeasurementType.GAME_SERVER_RTT -> colors.accentGreen
+    else -> colors.textSecondary
+  }
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(50))
+      .background(tint.copy(alpha = 0.14f))
+      .padding(horizontal = 8.dp, vertical = 2.dp)
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = tint,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
   }
 }
 
@@ -295,7 +365,8 @@ fun SdrPopPingRow(
   val colors = LocalRadarColors.current
   val status = item.effectiveStatus
   val statusColor = pingStatusColor(status, colors.isDark)
-  val pingMs = item.pingResult?.avgPingMs
+  val pingResult = item.pingResult
+  val pingMs = if (pingResult?.hasValidRtt == true) pingResult.avgPingMs else null
   val barFraction = when {
     pingMs == null -> 0.08f
     else -> (1f - (pingMs.toFloat() / 240f)).coerceIn(0.12f, 1f)
@@ -362,6 +433,14 @@ fun SdrPopPingRow(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis
         )
+        if (pingResult != null && pingResult.measurementState != MeasurementState.UNAVAILABLE) {
+          Spacer(modifier = Modifier.height(4.dp))
+          MeasurementTypePill(
+            type = pingResult.measurementType,
+            viaRelayPopId = pingResult.viaRelayPopId,
+            isLegacy = pingResult.isLegacy
+          )
+        }
         Spacer(modifier = Modifier.height(8.dp))
         LatencyBarTrack(barFraction = barFraction, statusColor = statusColor)
       }
@@ -397,7 +476,8 @@ fun SdrPopBentoTile(
   val colors = LocalRadarColors.current
   val status = item.effectiveStatus
   val statusColor = pingStatusColor(status, colors.isDark)
-  val pingMs = item.pingResult?.avgPingMs
+  val pingResult = item.pingResult
+  val pingMs = if (pingResult?.hasValidRtt == true) pingResult.avgPingMs else null
   val barFraction = when {
     pingMs == null -> 0.08f
     else -> (1f - (pingMs.toFloat() / 240f)).coerceIn(0.12f, 1f)
