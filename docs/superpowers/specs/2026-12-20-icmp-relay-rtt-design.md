@@ -11,7 +11,7 @@ Provide two user-triggered ICMP measurement experiences using the IPv4 Relay end
 - **Quick POP Scan:** a fast, bounded view that probes a deliberately limited Relay selection per POP and returns an indicative, single-sample Relay RTT for quickly comparing POPs.
 - **Full Relay Scan:** a deeper diagnostic scan that probes every distinct eligible Relay IPv4 address, retains per-IP attempt details, and calculates carefully labelled per-POP summaries.
 
-Both modes use one shared, validated Android ICMP Echo transport and result semantics. They differ in target-selection and scan-budget policies. Full Relay Scan never blocks Quick POP Scan or runs automatically.
+Both modes use one shared, validated Android ICMP Echo transport and result semantics. They differ in target-selection and scan-budget policies. Full Relay Scan never starts automatically and does not block navigation or display of cached Quick results. Because the transport is single-flight, a new scan cannot overlap an active scan; the UI must show an explicit busy state or require the active scan to be stopped.
 
 The metric means **Android client → specific Valve Relay IP ICMP RTT**. It is not the actual CS2 in-match latency, not a Steamworks SDR estimate, and not proof that CS2 will route a match through that exact relay.
 
@@ -140,7 +140,7 @@ QuickPopScanPolicy            FullRelayScanPolicy
                           coverage, and attempts
 ```
 
-Do not route these results through `PingEngine` or `SdrRepository.scanPops()`. The existing Valve provider and scalar pipeline remain independent. Both ICMP modes are user-triggered, single-flight, and use the same low-level transport; a Quick scan must not start or wait for a Full scan.
+Do not route these results through `PingEngine` or `SdrRepository.scanPops()`. The existing Valve provider and scalar pipeline remain independent. Both ICMP modes are user-triggered and share one single-flight transport. A Quick scan must never trigger a Full scan, and a Full scan must never trigger a Quick scan. If either mode is active, the other mode must show an explicit busy state rather than overlap or silently queue.
 
 ### 6.0 Scan modes
 
