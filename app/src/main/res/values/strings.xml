@@ -26,6 +26,7 @@
     <string name="home_best_pop_empty_subtitle">Tap Start Ping Test to probe live UDP latency to official CS2 routing relays.</string>
     <string name="home_start_ping_test">Start Ping Test</string>
     <string name="home_scanning_button">Scanning...</string>
+    <string name="home_scan_complete">Scan Complete</string>
     <string name="home_scanning">Probing %1$s…</string>
     <string name="home_last_scan">Last scan: %1$s</string>
     <string name="home_pops_count">%1$s SDR POPs</string>
@@ -204,4 +205,7 @@
     <string name="bento_avg_ping_title">Avg Ping</string>
     <string name="bento_stability_sub">%1$s%% avg stability</string>
     <string name="bento_ready_sub">Tap Start to probe</string>
+
+    <!-- AI Route Optimizer Badge -->
+    <string name="ai_optimizer_badge">AI Route Optimizer • Smart Pick</string>
 </resources>

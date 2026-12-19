@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -21,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -433,9 +436,33 @@ fun GlassCard(
     Modifier
   }
 
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val isHovered by interactionSource.collectIsHoveredAsState()
+  val pressScale by animateFloatAsState(
+    targetValue = when {
+      onClick != null && isPressed -> 0.958f
+      onClick != null && isHovered -> 1.016f
+      else -> 1f
+    },
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
+    label = "glassCardSpringScale"
+  )
+  val pressShiftDp by animateFloatAsState(
+    targetValue = if (onClick != null && isPressed) 1.5f else if (onClick != null && isHovered) -1.0f else 0f,
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
+    label = "glassCardPressDepth"
+  )
+
   val clickModifier = if (onClick != null) {
     Modifier.clickable(
-      interactionSource = remember { MutableInteractionSource() },
+      interactionSource = interactionSource,
       indication = ripple(color = colors.accentCyan),
       role = Role.Button,
       onClick = {
@@ -478,30 +505,69 @@ fun GlassCard(
     Modifier
   }
 
-  val noiseBrush = rememberFrostedNoiseBrush(alpha = if (colors.isDark) 0.03f else 0.02f)
+  val noiseBrush = rememberFrostedNoiseBrush(alpha = if (colors.isDark) 0.04f else 0.025f)
+
+  val frostedFillBrush = remember(colors.isDark, elevated) {
+    if (colors.isDark) {
+      Brush.verticalGradient(
+        colors = if (elevated) {
+          listOf(Color(0xB818224A), Color(0x9E0D1430))
+        } else {
+          listOf(Color(0x99121B3D), Color(0x800B112A))
+        }
+      )
+    } else {
+      Brush.verticalGradient(
+        colors = if (elevated) {
+          listOf(Color(0xEAFFFFFF), Color(0xD8EEF5FF))
+        } else {
+          listOf(Color(0xD8FFFFFF), Color(0xC8F0F6FF))
+        }
+      )
+    }
+  }
 
   val specularBorderBrush = remember(
     colors.isDark,
     colors.glassBorderStart,
-    colors.glassBorderEnd
+    colors.glassBorderEnd,
+    isHovered
   ) {
     Brush.linearGradient(
       colors = listOf(
-        Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.7f),
-        colors.glassBorderStart,
+        Color.White.copy(alpha = if (colors.isDark) (if (isHovered) 0.38f else 0.24f) else 0.78f),
+        colors.glassBorderStart.copy(alpha = if (isHovered) 0.9f else colors.glassBorderStart.alpha),
         colors.glassBorderEnd,
-        Color.White.copy(alpha = if (colors.isDark) 0.10f else 0.35f)
+        Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.35f)
       )
     )
   }
 
   Box(
     modifier = modifier
+      .graphicsLayer {
+        if (onClick != null) {
+          scaleX = pressScale
+          scaleY = pressScale
+          translationY = pressShiftDp.dp.toPx()
+        }
+      }
       .then(glowModifier)
       .clip(shape)
-      .background(if (elevated) colors.glassSurfaceElevated else colors.glassSurface)
-      .drawBehind {
-        drawRect(brush = noiseBrush)
+      .background(frostedFillBrush)
+      .drawWithCache {
+        val topHighlightBrush = Brush.verticalGradient(
+          colors = listOf(
+            Color.White.copy(alpha = if (colors.isDark) 0.11f else 0.45f),
+            Color.Transparent
+          ),
+          startY = 0f,
+          endY = size.height * 0.38f
+        )
+        onDrawBehind {
+          drawRect(brush = topHighlightBrush)
+          drawRect(brush = noiseBrush)
+        }
       }
       .border(
         width = 1.dp,
@@ -516,8 +582,8 @@ fun GlassCard(
 }
 
 /**
- * Odometer-style animated counter displaying ping ms over 1 second, with a status-color flash
- * and spring scale pop whenever the latency updates.
+ * Odometer-style animated counter displaying ping ms with expressive spring physics,
+ * status-color flash, and bouncy scale pop whenever the latency updates.
  */
 @Composable
 fun AnimatedPingDisplay(
@@ -532,13 +598,19 @@ fun AnimatedPingDisplay(
   val targetValue = pingMs ?: 0
   val animatedPing by animateIntAsState(
     targetValue = targetValue,
-    animationSpec = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
     label = "pingOdometerCounter"
   )
   val baseStatusColor = pingStatusColor(status, colors.isDark)
   val animatedBaseColor by animateColorAsState(
     targetValue = baseStatusColor,
-    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
     label = "pingStatusColor"
   )
 
@@ -552,19 +624,25 @@ fun AnimatedPingDisplay(
       flashAlpha.snapTo(1f)
       popScale.snapTo(1f)
       popScale.animateTo(
-        targetValue = 1.20f,
-        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing)
+        targetValue = 1.22f,
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioLowBouncy,
+          stiffness = Spring.StiffnessMedium
+        )
       )
       popScale.animateTo(
         targetValue = 1f,
         animationSpec = spring(
-          dampingRatio = Spring.DampingRatioMediumBouncy,
-          stiffness = Spring.StiffnessMediumLow
+          dampingRatio = Spring.DampingRatioLowBouncy,
+          stiffness = Spring.StiffnessMedium
         )
       )
       flashAlpha.animateTo(
         targetValue = 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+        animationSpec = spring(
+          dampingRatio = Spring.DampingRatioNoBouncy,
+          stiffness = Spring.StiffnessLow
+        )
       )
     } else if (pingMs == null) {
       lastCommittedPing = null

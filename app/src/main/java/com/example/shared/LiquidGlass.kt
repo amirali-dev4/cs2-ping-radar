@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,15 +112,15 @@ fun LiquidGlassSurface(
   val backdropBrush = remember(colors.isDark) {
     val backdropColors = if (colors.isDark) {
       listOf(
-        Color(0xD4121636),
-        Color(0xBE0A0D22),
-        Color(0xCC0D122C)
+        Color(0xA8141A3D),
+        Color(0x8F0B1028),
+        Color(0x9E0F1634)
       )
     } else {
       listOf(
-        Color(0xEAFFFFFF),
-        Color(0xDCF2F7FF),
-        Color(0xE8F7FAFF)
+        Color(0xE0FFFFFF),
+        Color(0xD0F2F7FF),
+        Color(0xDCF7FAFF)
       )
     }
     Brush.verticalGradient(backdropColors)
@@ -172,9 +174,26 @@ fun LiquidGlassSurface(
     Modifier
   }
 
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val isHovered by interactionSource.collectIsHoveredAsState()
+
+  val pressScale by animateFloatAsState(
+    targetValue = when {
+      onClick != null && isPressed -> 0.962f
+      onClick != null && isHovered -> 1.015f
+      else -> 1f
+    },
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
+    label = "liquidGlassSpringScale"
+  )
+
   val clickMod = if (onClick != null) {
     Modifier.clickable(
-      interactionSource = remember { MutableInteractionSource() },
+      interactionSource = interactionSource,
       indication = ripple(color = colors.accentCyan),
       role = Role.Button,
       onClick = {
@@ -188,6 +207,12 @@ fun LiquidGlassSurface(
 
   Box(
     modifier = modifier
+      .graphicsLayer {
+        if (onClick != null) {
+          scaleX = pressScale
+          scaleY = pressScale
+        }
+      }
       .then(glowMod)
       .clip(shape)
       .background(backdropBrush)

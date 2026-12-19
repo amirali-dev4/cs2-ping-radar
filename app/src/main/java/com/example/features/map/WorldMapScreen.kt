@@ -1,8 +1,13 @@
 package com.example.features.map
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import com.example.shared.rememberRadarHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,7 +98,25 @@ fun WorldMapScreen(
 ) {
   val colors = LocalRadarColors.current
   val localeInfo = LocalActiveLocale.current
+  val radarHaptics = rememberRadarHaptics()
   val mapState by mapViewModel.state.collectAsStateWithLifecycle()
+
+  val animatedZoom by animateFloatAsState(
+    targetValue = mapState.zoom,
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
+    label = "mapSpringZoom"
+  )
+  val animatedPan by animateOffsetAsState(
+    targetValue = mapState.pan,
+    animationSpec = spring(
+      dampingRatio = Spring.DampingRatioLowBouncy,
+      stiffness = Spring.StiffnessMedium
+    ),
+    label = "mapSpringPan"
+  )
 
   // Prepare sanitized + Equal-Earth projected POP nodes off the main thread
   val mapNodes by produceState<ImmutableList<MapPopNode>>(initialValue = persistentListOf(), uiState.allPops) {
@@ -244,7 +267,10 @@ fun WorldMapScreen(
                 color = if (isSelected) colors.accentCyan else colors.glassBorderStart,
                 shape = RoundedCornerShape(50.dp)
               )
-              .clickable { mapViewModel.focusRegion(preset) }
+              .clickable {
+                radarHaptics.zoomDetent()
+                mapViewModel.focusRegion(preset)
+              }
               .padding(horizontal = 12.dp, vertical = 6.dp)
           ) {
             Text(
@@ -285,15 +311,22 @@ fun WorldMapScreen(
           popNodes = mapNodes,
           originLat = prefs.originLat,
           originLon = prefs.originLon,
-          zoomProvider = { mapState.zoom },
-          panProvider = { mapState.pan },
+          zoomProvider = { animatedZoom },
+          panProvider = { animatedPan },
           canvasSize = mapState.canvasSize,
           selectedPopId = mapState.selectedPopId,
           onCanvasSizeChanged = mapViewModel::onCanvasSizeChanged,
           onTransformGesture = mapViewModel::onTransformGesture,
-          onDoubleTap = mapViewModel::onDoubleTap,
-          onSelectPop = mapViewModel::selectPop,
+          onDoubleTap = { offset ->
+            radarHaptics.zoomDetent()
+            mapViewModel.onDoubleTap(offset)
+          },
+          onSelectPop = { popId ->
+            radarHaptics.selectionTick()
+            mapViewModel.selectPop(popId)
+          },
           onClusterTap = { cluster ->
+            radarHaptics.zoomDetent()
             mapViewModel.zoomIntoCluster(cluster.avgLat, cluster.avgLon)
           }
         )
@@ -309,7 +342,10 @@ fun WorldMapScreen(
           horizontalAlignment = Alignment.CenterHorizontally
         ) {
           IconButton(
-            onClick = { mapViewModel.stepZoom(0.55f) },
+            onClick = {
+              radarHaptics.zoomDetent()
+              mapViewModel.stepZoom(0.55f)
+            },
             enabled = mapState.zoom < MapViewModel.MAX_ZOOM - 0.01f,
             modifier = Modifier.size(36.dp)
           ) {
@@ -321,7 +357,10 @@ fun WorldMapScreen(
             )
           }
           IconButton(
-            onClick = { mapViewModel.stepZoom(-0.55f) },
+            onClick = {
+              radarHaptics.zoomDetent()
+              mapViewModel.stepZoom(-0.55f)
+            },
             enabled = mapState.zoom > MapViewModel.MIN_ZOOM + 0.01f,
             modifier = Modifier.size(36.dp)
           ) {
@@ -334,7 +373,10 @@ fun WorldMapScreen(
           }
           if (mapState.zoom > 1.05f || mapState.pan != Offset.Zero) {
             IconButton(
-              onClick = { mapViewModel.focusRegion(EQUAL_EARTH_REGION_PRESETS.first()) },
+              onClick = {
+                radarHaptics.zoomDetent()
+                mapViewModel.focusRegion(EQUAL_EARTH_REGION_PRESETS.first())
+              },
               modifier = Modifier.size(36.dp)
             ) {
               Icon(

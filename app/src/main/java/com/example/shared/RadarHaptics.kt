@@ -47,6 +47,12 @@ object RadarHaptics {
   val SCROLL_TICK_MS = 9L
   val SCROLL_TICK_AMPLITUDE = 48
 
+  val RELEASE_POP_MS = 14L
+  val RELEASE_POP_AMPLITUDE = 95
+
+  val ZOOM_DETENT_MS = 12L
+  val ZOOM_DETENT_AMPLITUDE = 115
+
   fun performHeavyThud(context: Context, composeHaptics: HapticFeedback? = null) {
     val vibrated = vibrateOneShot(context, HEAVY_THUD_MS, HEAVY_THUD_AMPLITUDE, useHeavyEffect = true)
     if (!vibrated) {
@@ -56,6 +62,20 @@ object RadarHaptics {
 
   fun performScrollTick(context: Context, composeHaptics: HapticFeedback? = null) {
     val vibrated = vibrateOneShot(context, SCROLL_TICK_MS, SCROLL_TICK_AMPLITUDE, useTickEffect = true)
+    if (!vibrated) {
+      composeHaptics?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
+
+  fun performReleasePop(context: Context, composeHaptics: HapticFeedback? = null) {
+    val vibrated = vibrateOneShot(context, RELEASE_POP_MS, RELEASE_POP_AMPLITUDE, useClickEffect = true)
+    if (!vibrated) {
+      composeHaptics?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+  }
+
+  fun performZoomDetent(context: Context, composeHaptics: HapticFeedback? = null) {
+    val vibrated = vibrateOneShot(context, ZOOM_DETENT_MS, ZOOM_DETENT_AMPLITUDE, useTickEffect = true)
     if (!vibrated) {
       composeHaptics?.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
@@ -77,7 +97,8 @@ object RadarHaptics {
     durationMs: Long,
     amplitude: Int,
     useHeavyEffect: Boolean = false,
-    useTickEffect: Boolean = false
+    useTickEffect: Boolean = false,
+    useClickEffect: Boolean = false
   ): Boolean {
     val vibrator = resolveVibrator(context) ?: return false
     return runCatching {
@@ -86,6 +107,7 @@ object RadarHaptics {
         val effect = when {
           useHeavyEffect -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
           useTickEffect -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+          useClickEffect -> VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
           else -> VibrationEffect.createOneShot(durationMs, amplitude)
         }
         vibrator.vibrate(effect)
@@ -142,6 +164,8 @@ class RadarHapticController(
 ) {
   fun heavyThud() = RadarHaptics.performHeavyThud(context, composeHaptics)
   fun scrollTick() = RadarHaptics.performScrollTick(context, composeHaptics)
+  fun releasePop() = RadarHaptics.performReleasePop(context, composeHaptics)
+  fun zoomDetent() = RadarHaptics.performZoomDetent(context, composeHaptics)
   fun selectionTick() = RadarHaptics.performSelectionTick(composeHaptics)
   fun successPattern() = RadarHaptics.performSuccessPattern(context, composeHaptics)
 }

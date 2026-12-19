@@ -141,6 +141,7 @@ class HomeScreenRobolectricTest {
     composeTestRule.waitForIdle()
     assertEquals(LayoutDirection.Ltr, observedDirection)
     composeTestRule.onNodeWithText("BEST SDR POP FOR YOU").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("ai_route_optimizer_badge", useUnmergedTree = true).assertIsDisplayed()
     composeTestRule.onNodeWithText("Start Ping Test").assertIsDisplayed()
     composeTestRule.onNodeWithTag("bento_stat_coverage").assertDoesNotExist()
     composeTestRule.onNodeWithTag("bento_stat_avg_ping").assertDoesNotExist()
@@ -157,6 +158,12 @@ class HomeScreenRobolectricTest {
 
     composeTestRule.runOnUiThread {
       isScanning = false
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Scan Complete").assertIsDisplayed()
+
+    composeTestRule.mainClock.advanceTimeBy(1650L)
+    composeTestRule.runOnUiThread {
       activeLanguage = AppLanguage.FA
     }
     composeTestRule.waitForIdle()

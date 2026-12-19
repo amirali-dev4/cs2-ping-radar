@@ -209,6 +209,7 @@ fun EqualEarthMapCanvas(
     // Layer 2: Isolated 120fps overlay layer reading animation State<Float> strictly in onDrawBehind.
     // All Brushes, PathEffects, and Strokes are pre-built once in drawWithCache.
     MapAnimatedOverlayLayer(
+      staticPaths = staticPaths,
       popNodes = popNodes,
       originLat = originLat,
       originLon = originLon,
@@ -437,6 +438,7 @@ private fun StaticEqualEarthMapLayer(
 
 @Composable
 private fun MapAnimatedOverlayLayer(
+  staticPaths: StaticWorldPaths?,
   popNodes: ImmutableList<MapPopNode>,
   originLat: Double,
   originLon: Double,
@@ -475,10 +477,19 @@ private fun MapAnimatedOverlayLayer(
     initialValue = 0f,
     targetValue = 1f,
     animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1800, easing = LinearEasing),
+      animation = tween(durationMillis = 1650, easing = LinearEasing),
       repeatMode = RepeatMode.Restart
     ),
     label = "bezierOrbitalParticles"
+  )
+  val borderElevationGlowState: State<Float> = infiniteTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 3200, easing = LinearEasing),
+      repeatMode = RepeatMode.Reverse
+    ),
+    label = "continentElevationGlow"
   )
 
   val zoom = zoomProvider()
@@ -514,7 +525,7 @@ private fun MapAnimatedOverlayLayer(
     )
   }
 
-  val overlayCacheModifier = remember(overlayLayout, colors.isDark, selectedPopId, hasStaticCache) {
+  val overlayCacheModifier = remember(staticPaths, overlayLayout, colors.isDark, selectedPopId, hasStaticCache) {
     Modifier
       .fillMaxSize()
       .drawWithCache {
@@ -522,26 +533,36 @@ private fun MapAnimatedOverlayLayer(
           return@drawWithCache onDrawBehind { }
         }
 
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val pathsMatch = staticPaths != null &&
+          abs(staticPaths.width - size.width) < 1f &&
+          abs(staticPaths.height - size.height) < 1f
+        val elevStrokeOuter = Stroke(width = 7.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val elevStrokeInner = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val elevOuterColor = colors.accentCyan
+        val elevInnerColor = colors.accentPurple
+
         // Pre-compute all Brushes, PathEffects, and Strokes once per layout (0 allocations per 120Hz frame)
         val originRingRadii = floatArrayOf(20.dp.toPx(), 38.dp.toPx())
-        val originRingColor = colors.accentPurple.copy(alpha = 0.20f)
+        val originRingColor = colors.accentPurple.copy(alpha = 0.22f)
         val originRingStroke = Stroke(
           width = 1.dp.toPx(),
           pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
         )
-        val originRippleStroke = Stroke(width = 1.5.dp.toPx())
+        val originRippleStroke = Stroke(width = 1.6.dp.toPx())
         val originRippleBase = 7.dp.toPx()
-        val originGlowRadius = 18.dp.toPx()
+        val originGlowRadius = 20.dp.toPx()
         val originGlowBrush = Brush.radialGradient(
-          colors = listOf(colors.accentPurple.copy(alpha = 0.72f), Color.Transparent),
+          colors = listOf(colors.accentPurple.copy(alpha = 0.78f), Color.Transparent),
           center = Offset.Zero,
           radius = originGlowRadius
         )
-        val originCoreOuterRadius = 6.5.dp.toPx()
-        val originCoreInnerRadius = 2.8.dp.toPx()
+        val originCoreOuterRadius = 7.dp.toPx()
+        val originCoreInnerRadius = 3.dp.toPx()
 
-        val arcDashPattern = floatArrayOf(14f, 14f)
-        val arcDashStrokeWidthPx = 1.8.dp.toPx()
+        val arcDashPattern = floatArrayOf(16f, 12f)
+        val arcDashStrokeWidthPx = 2.4.dp.toPx()
         val arcDashStrokes = Array(ARC_DASH_STEPS) { step ->
           val phase = (step.toFloat() / ARC_DASH_STEPS.toFloat()) * ARC_DASH_PERIOD
           Stroke(
@@ -551,15 +572,15 @@ private fun MapAnimatedOverlayLayer(
           )
         }
 
-        val particleGlowActiveRadius = 14.0.dp.toPx()
-        val particleGlowSelectedRadius = 12.5.dp.toPx()
-        val particleCoreActiveRadius = 3.8.dp.toPx()
-        val particleCoreSelectedRadius = 3.4.dp.toPx()
+        val particleGlowActiveRadius = 17.5.dp.toPx()
+        val particleGlowSelectedRadius = 15.5.dp.toPx()
+        val particleCoreActiveRadius = 4.6.dp.toPx()
+        val particleCoreSelectedRadius = 4.2.dp.toPx()
         val particleActiveBrush = Brush.radialGradient(
           colors = listOf(
             Color.White,
-            TURQUOISE_DARK.copy(alpha = 0.92f),
-            colors.accentPurple.copy(alpha = 0.35f),
+            TURQUOISE_DARK.copy(alpha = 0.95f),
+            colors.accentPurple.copy(alpha = 0.45f),
             Color.Transparent
           ),
           center = Offset.Zero,
@@ -568,8 +589,8 @@ private fun MapAnimatedOverlayLayer(
         val particleSelectedBrush = Brush.radialGradient(
           colors = listOf(
             Color.White,
-            TURQUOISE_DARK.copy(alpha = 0.92f),
-            colors.accentPurple.copy(alpha = 0.35f),
+            TURQUOISE_DARK.copy(alpha = 0.95f),
+            colors.accentPurple.copy(alpha = 0.42f),
             Color.Transparent
           ),
           center = Offset.Zero,
@@ -580,21 +601,21 @@ private fun MapAnimatedOverlayLayer(
           val active = arc.isActiveProbe
           CachedArcRenderAssets(
             arc = arc,
-            outerGlowColor = colors.accentCyan.copy(alpha = if (active) 0.28f else 0.22f),
+            outerGlowColor = colors.accentCyan.copy(alpha = if (active) 0.30f else 0.24f),
             haloBrush = Brush.linearGradient(
               listOf(
-                colors.accentPurple.copy(alpha = 0.55f),
-                colors.accentCyan.copy(alpha = 0.62f),
-                arc.arcColor.copy(alpha = 0.55f)
+                colors.accentPurple.copy(alpha = 0.62f),
+                colors.accentCyan.copy(alpha = 0.72f),
+                arc.arcColor.copy(alpha = 0.62f)
               )
             ),
             coreBrush = Brush.linearGradient(
               listOf(colors.accentPurple, TURQUOISE_DARK, arc.arcColor)
             ),
-            dashColor = Color.White.copy(alpha = if (active) 0.95f else 0.88f),
-            outerStroke = Stroke(width = (if (active) 16 else 14).dp.toPx(), cap = StrokeCap.Round),
-            haloStroke = Stroke(width = (if (active) 7.5 else 6.5).dp.toPx(), cap = StrokeCap.Round),
-            coreStroke = Stroke(width = (if (active) 3.4 else 3.0).dp.toPx(), cap = StrokeCap.Round),
+            dashColor = Color.White.copy(alpha = if (active) 0.96f else 0.90f),
+            outerStroke = Stroke(width = (if (active) 22 else 18).dp.toPx(), cap = StrokeCap.Round),
+            haloStroke = Stroke(width = (if (active) 10.5 else 9.0).dp.toPx(), cap = StrokeCap.Round),
+            coreStroke = Stroke(width = (if (active) 4.6 else 4.0).dp.toPx(), cap = StrokeCap.Round),
             particleCount = if (active) 3 else 2,
             particleGlowRadius = if (active) particleGlowActiveRadius else particleGlowSelectedRadius,
             particleCoreRadius = if (active) particleCoreActiveRadius else particleCoreSelectedRadius
@@ -651,6 +672,40 @@ private fun MapAnimatedOverlayLayer(
           val arcPhase = arcPhaseState.value
           val radarPulsePhase = radarPulseState.value
           val particleTravel = particleTravelState.value
+          val elevPulse = borderElevationGlowState.value
+
+          // 0. Dynamic Elevation Glow along Continent Borders (sci-fi flight-map depth aura)
+          if (pathsMatch && staticPaths != null) {
+            val z = zoomProvider()
+            val p = panProvider()
+            val invZ = 1f / z.coerceAtLeast(1f)
+            val outerGlowAlpha = (if (colors.isDark) 0.08f else 0.05f) + elevPulse * 0.14f
+            val innerGlowAlpha = (if (colors.isDark) 0.18f else 0.12f) + elevPulse * 0.22f
+            withTransform({
+              translate(left = cx + p.x, top = cy + p.y)
+              scale(scaleX = z, scaleY = z, pivot = Offset.Zero)
+              translate(left = -cx, top = -cy)
+            }) {
+              drawPath(
+                path = staticPaths.mergedCountriesPath,
+                color = elevOuterColor.copy(alpha = outerGlowAlpha),
+                style = if (z <= 1.01f) elevStrokeOuter else Stroke(
+                  width = elevStrokeOuter.width * invZ,
+                  cap = StrokeCap.Round,
+                  join = StrokeJoin.Round
+                )
+              )
+              drawPath(
+                path = staticPaths.mergedCountriesPath,
+                color = elevInnerColor.copy(alpha = innerGlowAlpha),
+                style = if (z <= 1.01f) elevStrokeInner else Stroke(
+                  width = elevStrokeInner.width * invZ,
+                  cap = StrokeCap.Round,
+                  join = StrokeJoin.Round
+                )
+              )
+            }
+          }
 
           // 1. Origin Beacon + Expanding Pulse
           val originPt = overlayLayout.originPt
@@ -678,7 +733,7 @@ private fun MapAnimatedOverlayLayer(
           drawCircle(color = colors.accentPurple, radius = originCoreOuterRadius, center = originPt)
           drawCircle(color = Color.White, radius = originCoreInnerRadius, center = originPt)
 
-          // 2. Cached Quadratic Bezier Arcs + Quantized Dash Strokes & Cached Orbital Glow
+          // 2. Thicker Quadratic Bezier Arcs + Animated Packet Orbs with Comet Tails
           val dashStep = ((arcPhase / ARC_DASH_PERIOD) * ARC_DASH_STEPS)
             .toInt()
             .coerceIn(0, ARC_DASH_STEPS - 1)
@@ -693,15 +748,33 @@ private fun MapAnimatedOverlayLayer(
 
             val particleBrush = if (arc.isActiveProbe) particleActiveBrush else particleSelectedBrush
             val count = asset.particleCount
-            for (p in 0 until count) {
-              val t = (particleTravel + p.toFloat() / count.toFloat()) % 1f
-              val oneMinusT = 1f - t
+            for (pIdx in 0 until count) {
+              val headT = (particleTravel + pIdx.toFloat() / count.toFloat()) % 1f
+              // Draw comet tail behind each animated packet orb
+              for (trail in 3 downTo 1) {
+                val tailT = (headT - trail * 0.026f).coerceIn(0f, 1f)
+                val oneMinusTail = 1f - tailT
+                val tx = oneMinusTail * oneMinusTail * arc.startPt.x +
+                  2f * oneMinusTail * tailT * arc.ctrlPt.x +
+                  tailT * tailT * arc.endPt.x
+                val ty = oneMinusTail * oneMinusTail * arc.startPt.y +
+                  2f * oneMinusTail * tailT * arc.ctrlPt.y +
+                  tailT * tailT * arc.endPt.y
+                val tailAlpha = (0.55f - trail * 0.14f).coerceAtLeast(0.12f)
+                drawCircle(
+                  color = TURQUOISE_DARK.copy(alpha = tailAlpha),
+                  radius = asset.particleCoreRadius * (1f - trail * 0.2f),
+                  center = Offset(tx, ty)
+                )
+              }
+
+              val oneMinusT = 1f - headT
               val px = oneMinusT * oneMinusT * arc.startPt.x +
-                2f * oneMinusT * t * arc.ctrlPt.x +
-                t * t * arc.endPt.x
+                2f * oneMinusT * headT * arc.ctrlPt.x +
+                headT * headT * arc.endPt.x
               val py = oneMinusT * oneMinusT * arc.startPt.y +
-                2f * oneMinusT * t * arc.ctrlPt.y +
-                t * t * arc.endPt.y
+                2f * oneMinusT * headT * arc.ctrlPt.y +
+                headT * headT * arc.endPt.y
 
               translate(left = px, top = py) {
                 drawCircle(
@@ -715,6 +788,15 @@ private fun MapAnimatedOverlayLayer(
                 radius = asset.particleCoreRadius,
                 center = Offset(px, py)
               )
+              if (headT > 0.88f) {
+                val impactT = ((headT - 0.88f) / 0.12f).coerceIn(0f, 1f)
+                drawCircle(
+                  color = Color.White.copy(alpha = (1f - impactT) * 0.72f),
+                  radius = asset.particleGlowRadius * (0.6f + impactT * 1.1f),
+                  center = arc.endPt,
+                  style = originRippleStroke
+                )
+              }
             }
           }
 

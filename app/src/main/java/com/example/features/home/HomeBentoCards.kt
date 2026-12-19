@@ -36,6 +36,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material3.Icon
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.R
 import com.example.core.model.SdrPopWithPing
 import com.example.shared.AnimatedPingDisplay
@@ -43,6 +57,8 @@ import com.example.shared.GlassCard
 import com.example.shared.PingStatusChip
 import com.example.ui.theme.LocalRadarColors
 import com.example.ui.theme.pingStatusColor
+import kotlin.math.PI
+import kotlin.math.sin
 
 @Composable
 fun BestPopHeroCard(
@@ -121,7 +137,9 @@ fun BestPopHeroCard(
               fontWeight = FontWeight.Bold
             )
           }
-          Spacer(modifier = Modifier.height(12.dp))
+          Spacer(modifier = Modifier.height(8.dp))
+          AiRouteOptimizerBadge()
+          Spacer(modifier = Modifier.height(10.dp))
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
               text = bestPop.pop.flag,
@@ -156,6 +174,108 @@ fun BestPopHeroCard(
         }
       }
     }
+  }
+}
+
+/**
+ * Compact Cyberpunk Glassmorphism "AI Route Optimizer • Smart Pick" badge featuring
+ * a subtle glowing gradient border and twinkling micro-sparkles rendered on Canvas.
+ */
+@Composable
+fun AiRouteOptimizerBadge(modifier: Modifier = Modifier) {
+  val colors = LocalRadarColors.current
+  val sparkleTransition = rememberInfiniteTransition(label = "aiSparkleBadge")
+  val twinkleState = sparkleTransition.animateFloat(
+    initialValue = 0f,
+    targetValue = (2f * PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 2800, easing = LinearEasing),
+      repeatMode = RepeatMode.Restart
+    ),
+    label = "sparklePhase"
+  )
+
+  val pillBrush = remember(colors.accentPurple, colors.accentCyan) {
+    Brush.horizontalGradient(
+      colors = listOf(
+        colors.accentPurple.copy(alpha = if (colors.isDark) 0.28f else 0.16f),
+        colors.accentCyan.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+      )
+    )
+  }
+  val borderBrush = remember(colors.accentPurple, colors.accentCyan) {
+    Brush.horizontalGradient(
+      colors = listOf(
+        colors.accentPurple.copy(alpha = 0.85f),
+        colors.accentCyan.copy(alpha = 0.80f),
+        colors.accentPurple.copy(alpha = 0.65f)
+      )
+    )
+  }
+
+  Row(
+    modifier = modifier
+      .clip(RoundedCornerShape(50))
+      .background(pillBrush)
+      .border(width = 1.dp, brush = borderBrush, shape = RoundedCornerShape(50))
+      .padding(horizontal = 9.dp, vertical = 4.dp)
+      .testTag("ai_route_optimizer_badge"),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.AutoAwesome,
+      contentDescription = null,
+      tint = colors.accentCyan,
+      modifier = Modifier.size(12.dp)
+    )
+    Spacer(modifier = Modifier.width(5.dp))
+    Text(
+      text = stringResource(R.string.ai_optimizer_badge),
+      style = MaterialTheme.typography.labelSmall,
+      color = colors.textPrimary,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f, fill = false)
+    )
+    Spacer(modifier = Modifier.width(5.dp))
+    Canvas(modifier = Modifier.size(width = 18.dp, height = 12.dp)) {
+      val twinkle = twinkleState.value
+      val s1 = 0.45f + 0.55f * ((sin(twinkle) + 1f) * 0.5f)
+      val s2 = 0.35f + 0.65f * ((sin(twinkle + 2.2f) + 1f) * 0.5f)
+      drawMicroSparkle(
+        center = Offset(size.width * 0.28f, size.height * 0.42f),
+        radius = 3.8.dp.toPx() * s1,
+        color = colors.accentCyan.copy(alpha = 0.4f + 0.6f * s1)
+      )
+      drawMicroSparkle(
+        center = Offset(size.width * 0.78f, size.height * 0.62f),
+        radius = 2.6.dp.toPx() * s2,
+        color = colors.accentPurple.copy(alpha = 0.45f + 0.55f * s2)
+      )
+    }
+  }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMicroSparkle(
+  center: Offset,
+  radius: Float,
+  color: Color
+) {
+  val inner = radius * 0.28f
+  val path = Path().apply {
+    moveTo(center.x, center.y - radius)
+    lineTo(center.x + inner, center.y - inner)
+    lineTo(center.x + radius, center.y)
+    lineTo(center.x + inner, center.y + inner)
+    lineTo(center.x, center.y + radius)
+    lineTo(center.x - inner, center.y + inner)
+    lineTo(center.x - radius, center.y)
+    lineTo(center.x - inner, center.y - inner)
+    close()
+  }
+  withTransform({}) {
+    drawPath(path = path, color = color)
   }
 }
 
