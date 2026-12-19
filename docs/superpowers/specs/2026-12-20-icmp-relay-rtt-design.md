@@ -139,7 +139,7 @@ Create a deterministic catalog from the current `List<SdrPop>`:
   - benchmarking: `198.18.0.0/15`;
   - multicast: `224.0.0.0/4`;
   - reserved: `240.0.0.0/4`;
-  - limited broadcast: `255.255.255.255/32).
+  - limited broadcast: `255.255.255.255/32`.
 - Apply the current IANA IPv4 Special-Purpose Address Registry's **Globally Reachable** field for remaining special-purpose ranges, respecting any more-specific exceptions instead of blindly rejecting an entire aggregate block that has globally reachable sub-allocations.
 - The Stage 0 loopback test deliberately bypasses `RelayTargetCatalog` and calls the low-level ICMP client directly with `127.0.0.1`. Production catalog filtering remains strict.
 
@@ -162,7 +162,7 @@ Introduce a single-target abstraction (proposed name: `AndroidIcmpEchoClient`) a
 
 - Use numeric Relay IPv4 values directly; no DNS resolution is needed.
 - Use `Os.poll()` with a maximum 100 ms wait slice for receive readiness. After each poll, check coroutine cancellation and the monotonic scan deadline before receiving or sending another request.
-- All operations on a file descriptor, including close, remain on its owning worker. Do not close a descriptor from a cancellation handler or another thread. Close exactly once in the owning worker's `finally` block.
+- All operations on a file descriptor, including close, remain on its owning worker. Do not close a descriptor from a cancellation handler or another thread. Close exactly once in the owning worker's `finally` block using an `AtomicBoolean.compareAndSet(false, true)` close guard.
 - If the OS rejects `SOCK_DGRAM/IPPROTO_ICMP` (for example, permission denied or protocol unavailable), expose the operation and exact errno. There is no protocol fallback in this provider.
 
 **Initial scan budget**
