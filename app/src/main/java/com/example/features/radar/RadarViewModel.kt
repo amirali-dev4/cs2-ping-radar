@@ -323,12 +323,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
       var bestResult: Pair<SdrPop, PingResult>? = null
       var providerUnavailable = false
+      var refreshIncompleteState: MeasurementState? = null
 
       try {
         sdrRepo.scanPops(targets).collect { event ->
           when (event) {
             is ScanEvent.ProviderUnavailable -> {
               providerUnavailable = true
+              probingIdsFlow.value = emptySet()
+              scanProgressFlow.value = ScanProgress(isScanning = false)
+            }
+            is ScanEvent.RefreshIncomplete -> {
+              refreshIncompleteState = event.state
               probingIdsFlow.value = emptySet()
               scanProgressFlow.value = ScanProgress(isScanning = false)
             }
@@ -360,11 +366,17 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
       }
 
       if (!silent) {
-        if (providerUnavailable) {
-          _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_unavailable_toast))
-        } else {
-          val bestItem = bestResult?.let { (pop, res) -> SdrPopWithPing(pop, res) }
-          _toastEvents.tryEmit(RadarToast.ScanDone(bestItem))
+        when {
+          providerUnavailable ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_unavailable_toast))
+          refreshIncompleteState == MeasurementState.INITIALIZING ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_initializing_toast))
+          refreshIncompleteState != null ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_stale_toast))
+          else -> {
+            val bestItem = bestResult?.let { (pop, res) -> SdrPopWithPing(pop, res) }
+            _toastEvents.tryEmit(RadarToast.ScanDone(bestItem))
+          }
         }
       }
     }
@@ -381,12 +393,14 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       probingIdsFlow.value = probingIdsFlow.value + target.id
       try {
-        val result = sdrRepo.probeSinglePop(target)
+        val result = sdrRepo.probeSinglePop(target, refreshIfNeeded = true)
         when (result.measurementState) {
           MeasurementState.UNAVAILABLE ->
             _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_unavailable_toast))
           MeasurementState.INITIALIZING ->
             _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_initializing_toast))
+          MeasurementState.STALE ->
+            _toastEvents.tryEmit(RadarToast.MessageRes(R.string.measurement_stale_toast))
           MeasurementState.FAILED,
           MeasurementState.UNKNOWN_POP,
           MeasurementState.INVALID_POP ->
@@ -396,7 +410,6 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 listOf(target.name)
               )
             )
-          MeasurementState.STALE,
           MeasurementState.SUCCESS -> Unit
         }
       } finally {

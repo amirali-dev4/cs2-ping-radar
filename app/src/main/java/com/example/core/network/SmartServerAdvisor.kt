@@ -18,56 +18,74 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Analyzes valid, compatible, fresh 24-hour telemetry to recommend the best CS2 POP.
+ * Analyzes valid, compatible, age-bounded live and 24-hour historical telemetry to recommend
+ * the best CS2 POP.
  *
  * Strict integrity rules:
  * - Excludes legacy A2S records (`isLegacy == true` or `LEGACY_EXPERIMENTAL_A2S`).
  * - Excludes `UNAVAILABLE`, `INITIALIZING`, `STALE`, `FAILED`, `UNKNOWN_POP`, `INVALID_POP`.
- * - Enforces freshness (`maxAgeMs`).
+ * - Enforces SEPARATE age policies:
+ *   - [liveMaxAgeMs] (default 10 minutes) for current live readings.
+ *   - [historyMaxAgeMs] (default 24 hours) for historical observations & time-of-day patterns.
+ * - Explicitly separates recommendation bases via [com.example.core.model.RecommendationBasis]:
+ *   1. `LIVE_MEASUREMENT` — fresh live reading only (no qualifying history).
+ *   2. `LIVE_AND_HISTORY` — fresh live reading combined with compatible historical observations.
+ *   3. `HISTORICAL_PATTERN` — historical-only estimate when no fresh live reading exists
+ *      (never presented as a current live ping; confidence capped at `LOW`).
  * - Enforces measurement-type compatibility: NEVER mixes `DIRECT_POP_RTT` and
  *   `RELAYED_DATACENTER_RTT` (or `GAME_SERVER_RTT`) in the same ranking pool.
  * - Requires at least [minSamples] compatible observations before recommending.
- * - NEVER defaults missing jitter or packet loss to `0`.
+ * - Preserves historical observation counts and live age.
+ * - NEVER defaults missing jitter, packet loss, or stability score to `0`.
  */
 object SmartServerAdvisor {
 
-  const val DEFAULT_MAX_AGE_MS: Long = 10L * 60L * 1000L // 10 minutes
+  const val DEFAULT_LIVE_MAX_AGE_MS: Long = 10L * 60L * 1000L // 10 minutes
+  const val DEFAULT_HISTORY_MAX_AGE_MS: Long = 24L * 60L * 60L * 1000L // 24 hours
+  const val DEFAULT_MAX_AGE_MS: Long = DEFAULT_LIVE_MAX_AGE_MS
   const val DEFAULT_MIN_SAMPLES: Int = 2
 
   fun recommend(
     allPops: List<SdrPopWithPing>,
     history24h: List<PingHistoryEntity>,
     nowMillis: Long = System.currentTimeMillis(),
-    maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    liveMaxAgeMs: Long = DEFAULT_LIVE_MAX_AGE_MS,
+    historyMaxAgeMs: Long = DEFAULT_HISTORY_MAX_AGE_MS,
     minSamples: Int = DEFAULT_MIN_SAMPLES
   ): SmartRecommendation? =
-    (recommendOutcome(allPops, history24h, nowMillis, maxAgeMs, minSamples) as? RecommendationOutcome.Available)
+    (recommendOutcome(allPops, history24h, nowMillis, liveMaxAgeMs, historyMaxAgeMs, minSamples) as? RecommendationOutcome.Available)
       ?.recommendation
 
   fun recommendOutcome(
     allPops: List<SdrPopWithPing>,
     history24h: List<PingHistoryEntity>,
     nowMillis: Long = System.currentTimeMillis(),
-    maxAgeMs: Long = DEFAULT_MAX_AGE_MS,
+    liveMaxAgeMs: Long = DEFAULT_LIVE_MAX_AGE_MS,
+    historyMaxAgeMs: Long = DEFAULT_HISTORY_MAX_AGE_MS,
     minSamples: Int = DEFAULT_MIN_SAMPLES
   ): RecommendationOutcome {
     if (allPops.isEmpty()) {
       return RecommendationOutcome.Unavailable("No SDR POP metadata loaded.")
     }
 
+    val safeLiveMaxAgeMs = liveMaxAgeMs.coerceAtLeast(0L)
+    val safeHistoryMaxAgeMs = historyMaxAgeMs.coerceAtLeast(0L)
+
     val liveValidPops = allPops.filter { item ->
       val ping = item.pingResult ?: return@filter false
-      ping.hasValidRtt && (nowMillis - ping.lastTestedAt) in 0L..maxAgeMs
+      ping.hasValidRtt && (nowMillis - ping.lastTestedAt) in 0L..safeLiveMaxAgeMs
     }
 
     val officialHistory = history24h.filter { entity ->
       if (entity.isLegacy) return@filter false
       val type = parseMeasurementType(entity.measurementType)
       val state = parseMeasurementState(entity.measurementState)
+      val ageMs = nowMillis - entity.timestampMillis
       type.isValidForRecommendations &&
         state == MeasurementState.SUCCESS &&
         entity.pingMs != null &&
-        entity.pingMs >= 0
+        entity.pingMs >= 0 &&
+        ageMs in 0L..safeHistoryMaxAgeMs
     }
 
     val typesFound = buildSet {
@@ -76,18 +94,18 @@ object SmartServerAdvisor {
     }
 
     if (typesFound.isEmpty()) {
-      val hasAnyLegacyOrStale = allPops.any { it.pingResult?.isLegacy == true } ||
-        history24h.any { it.isLegacy }
+      val hasAnyLegacyOrStale = allPops.any { it.pingResult?.isLegacy == true || it.pingResult?.hasValidRtt == true } ||
+        history24h.isNotEmpty()
       return RecommendationOutcome.Unavailable(
         if (hasAnyLegacyOrStale) {
-          "Only legacy or stale measurements exist. Official SDR measurements are required."
+          "Only legacy or expired measurements exist outside configured age windows."
         } else {
           "No valid, fresh POP latency measurements are available."
         }
       )
     }
 
-    // Refuse silent mixing of incompatible measurement types unless one clearly dominates
+    // Refuse silent mixing of incompatible measurement types.
     val selectedType = chooseCompatibleType(liveValidPops, officialHistory)
       ?: return RecommendationOutcome.IncompatibleData(
         reason = "Cannot mix incompatible measurement types: ${typesFound.joinToString { it.name }}.",
@@ -120,20 +138,23 @@ object SmartServerAdvisor {
 
       val usedHourWindow = hourWindowSamples.size >= minSamples
       val activeSamples = (if (usedHourWindow) hourWindowSamples else popHistory).take(8)
-      val totalSamplesForPop = activeSamples.size + if (livePing != null && activeSamples.none {
-          abs(it.timestampMillis - livePing.lastTestedAt) < 1_000L
-        }
-      ) {
-        1
-      } else {
-        0
+      val historyMatchesLiveTimestamp = livePing != null && activeSamples.any {
+        abs(it.timestampMillis - livePing.lastTestedAt) < 1_000L
+      }
+      val totalObservationsForPop = activeSamples.size + if (livePing != null && !historyMatchesLiveTimestamp) 1 else 0
+
+      if (totalObservationsForPop > maxSamplesObserved) {
+        maxSamplesObserved = totalObservationsForPop
       }
 
-      if (totalSamplesForPop > maxSamplesObserved) {
-        maxSamplesObserved = totalSamplesForPop
-      }
+      if (totalObservationsForPop < minSamples) return@forEach
 
-      if (totalSamplesForPop < minSamples) return@forEach
+      val basis = when {
+        livePing != null && activeSamples.isNotEmpty() -> com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY
+        livePing != null -> com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT
+        activeSamples.isNotEmpty() -> com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN
+        else -> return@forEach
+      }
 
       val historyPingAvg = if (activeSamples.isNotEmpty()) {
         activeSamples.mapNotNull { it.pingMs }.average()
@@ -141,11 +162,13 @@ object SmartServerAdvisor {
         null
       }
       val livePingMs = livePing?.avgPingMs?.toDouble()
-      val expectedPingMs = when {
-        livePingMs != null && historyPingAvg != null -> (livePingMs * 0.65 + historyPingAvg * 0.35).roundToInt()
-        livePingMs != null -> livePingMs.roundToInt()
-        historyPingAvg != null -> historyPingAvg.roundToInt()
-        else -> return@forEach
+      val expectedPingMs = when (basis) {
+        com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY ->
+          (livePingMs!! * 0.65 + historyPingAvg!! * 0.35).roundToInt()
+        com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT ->
+          livePingMs!!.roundToInt()
+        com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN ->
+          historyPingAvg!!.roundToInt()
       }
 
       // Never default missing jitter or packet loss to 0.
@@ -183,10 +206,24 @@ object SmartServerAdvisor {
         (avgLoss?.let { it * 1.5 } ?: 0.0)
       val composite = expectedPingMs + penalty
 
-      val confidence = when {
-        selectedType.isOfficialSdr && totalSamplesForPop >= 3 && livePing != null -> MeasurementConfidence.HIGH
-        totalSamplesForPop >= 2 && livePing != null -> MeasurementConfidence.MEDIUM
-        else -> MeasurementConfidence.LOW
+      // Historical-only estimates are capped at LOW confidence.
+      // Live + history with multi-sample backing may earn HIGH; fresh scalar live readings stay MEDIUM or LOW.
+      val confidence = when (basis) {
+        com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN -> MeasurementConfidence.LOW
+        com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT -> {
+          val sc = livePing?.sampleCount
+          when {
+            sc != null && sc >= 3 -> MeasurementConfidence.HIGH
+            sc != null && sc == 2 -> MeasurementConfidence.MEDIUM
+            livePing?.confidence == MeasurementConfidence.MEDIUM -> MeasurementConfidence.MEDIUM
+            else -> MeasurementConfidence.LOW
+          }
+        }
+        com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY -> when {
+          totalObservationsForPop >= 3 && (livePing?.sampleCount ?: 0) >= 2 -> MeasurementConfidence.HIGH
+          totalObservationsForPop >= 2 -> MeasurementConfidence.MEDIUM
+          else -> MeasurementConfidence.LOW
+        }
       }
 
       if (composite < bestScore) {
@@ -195,28 +232,32 @@ object SmartServerAdvisor {
           pop = item,
           expectedPingMs = expectedPingMs,
           hourlyStabilityScore = stability,
-          sampleCount = totalSamplesForPop,
+          sampleCount = totalObservationsForPop,
           targetHour = currentHour,
           usedHourWindow = usedHourWindow,
           deltaFrom24hMs = deltaFrom24h,
           measurementType = selectedType,
           confidence = confidence,
-          viaRelayPopId = livePing?.viaRelayPopId
+          viaRelayPopId = livePing?.viaRelayPopId,
+          basis = basis,
+          historicalObservationCount = activeSamples.size,
+          liveAgeMs = livePing?.let { (nowMillis - it.lastTestedAt).coerceAtLeast(0L) }
         )
       }
     }
 
-    return bestRec?.let { RecommendationOutcome.Available(it) }
+    return bestRec?.let { RecommendationOutcome.Available(recommendation = it, basis = it.basis) }
       ?: RecommendationOutcome.InsufficientData(
-        reason = "At least $minSamples compatible fresh samples are required for a recommendation.",
+        reason = "At least $minSamples compatible observations are required for a recommendation.",
         requiredSamples = minSamples,
         availableSamples = maxSamplesObserved
       )
   }
 
   /**
-   * When multiple valid measurement types exist simultaneously in live results, refuse to
-   * mix them silently. Returns null if live results mix incompatible types with equal/competing validity.
+   * Refuses to silently mix incompatible live types (or incompatible history types when no live
+   * result is present). When exactly one valid live type exists, historical comparisons are
+   * strictly restricted to that same type.
    */
   private fun chooseCompatibleType(
     liveValidPops: List<SdrPopWithPing>,

@@ -491,6 +491,7 @@ fun CS2PingRadarApp(
                           )
                         }
                       },
+                      measurementCapability = uiState.measurementCapability,
                       sharedTransitionScope = this@SharedTransitionLayout,
                       animatedVisibilityScope = this@composable
                     )

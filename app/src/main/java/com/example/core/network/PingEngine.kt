@@ -33,6 +33,10 @@ sealed interface ScanEvent {
     val capability: MeasurementCapability
   ) : ScanEvent
 
+  data class RefreshIncomplete(
+    val state: MeasurementState
+  ) : ScanEvent
+
   data class PopStarted(val pop: SdrPop) : ScanEvent
 
   data class PopCompleted(
@@ -49,7 +53,11 @@ sealed interface ScanEvent {
  * Architectural guarantees:
  * - Never sends `A2S_INFO` packets to Valve SDR relays.
  * - Never treats ICMP errors as valid RTT.
- * - Never fabricates jitter, packet loss, or stability score as `0` when unavailable.
+ * - Calls [PopMeasurementProvider.ensurePingDataFresh] at most once per user-triggered scan,
+ *   never inside per-POP reads.
+ * - Refuses to derive jitter, P95, packet loss, spikes, or stability from repeated scalar RTT
+ *   getter reads in [runLiveStressTest] unless `capability.supportsTimeSeriesSampling == true`.
+ * - Never fabricates jitter, packet loss, sample count, or stability score as `0`/`1`.
  * - Separates latency quality tier ([PingStatus]), stability heuristic ([calculateStabilityScore]),
  *   packet loss, and [MeasurementConfidence].
  *
@@ -77,16 +85,47 @@ class PingEngine(
 
   suspend fun probePop(
     pop: SdrPop,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = System.currentTimeMillis(),
+    refreshIfNeeded: Boolean = false
   ): PingResult = withContext(ioDispatcher) {
+    if (refreshIfNeeded) {
+      val freshnessState = measurementProvider.ensurePingDataFresh()
+      if (freshnessState != MeasurementState.SUCCESS) {
+        val cap = measurementProvider.capability
+        return@withContext PingResult(
+          popId = pop.id,
+          testedIp = pop.primaryRelay?.ip.orEmpty(),
+          testedPort = pop.primaryRelay?.port ?: 0,
+          avgPingMs = null,
+          jitterMs = null,
+          packetLossPercent = null,
+          status = PingStatus.fromMeasurementState(freshnessState, null),
+          stabilityScore = null,
+          lastTestedAt = nowMillis,
+          measurementType = cap.supportedTypes.firstOrNull() ?: MeasurementType.UNAVAILABLE,
+          measurementSource = com.example.core.model.MeasurementSource.NONE,
+          measurementState = freshnessState,
+          sampleCount = null,
+          confidence = MeasurementConfidence.NONE,
+          isLegacy = false,
+          errorMessage = when (freshnessState) {
+            MeasurementState.INITIALIZING -> "SDR ping data refresh is still in progress."
+            MeasurementState.STALE -> "SDR ping data is stale and has not been refreshed."
+            else -> cap.reason
+          }
+        )
+      }
+    }
     val measurement = measurementProvider.measurePop(pop, nowMillis)
     toPingResult(pop, measurement)
   }
 
   /**
    * Scans all SDR [pops] using [measurementProvider].
-   * If the provider reports `available == false`, immediately emits [ScanEvent.ProviderUnavailable]
-   * without writing fabricated OFFLINE/timeout entries.
+   * - If the provider reports `available == false`, immediately emits [ScanEvent.ProviderUnavailable].
+   * - Performs a single scan-level [PopMeasurementProvider.ensurePingDataFresh] check before reading POPs.
+   * - If global ping data is refreshing, stale, or failed, emits [ScanEvent.RefreshIncomplete] without
+   *   returning fabricated or stale RTT values as [MeasurementState.SUCCESS].
    */
   fun scanAll(pops: List<SdrPop>): Flow<ScanEvent> = channelFlow {
     if (pops.isEmpty()) return@channelFlow
@@ -97,9 +136,13 @@ class PingEngine(
       return@channelFlow
     }
 
-    val initState = measurementProvider.initialize()
-    if (initState == MeasurementState.UNAVAILABLE) {
+    val freshnessState = measurementProvider.ensurePingDataFresh()
+    if (freshnessState == MeasurementState.UNAVAILABLE) {
       send(ScanEvent.ProviderUnavailable(measurementProvider.capability))
+      return@channelFlow
+    }
+    if (freshnessState != MeasurementState.SUCCESS) {
+      send(ScanEvent.RefreshIncomplete(freshnessState))
       return@channelFlow
     }
 
@@ -113,7 +156,7 @@ class PingEngine(
         async(ioDispatcher) {
           semaphore.withPermit {
             send(ScanEvent.PopStarted(pop))
-            val result = probePop(pop)
+            val result = probePop(pop, refreshIfNeeded = false)
             val currentCompleted = synchronized(counterLock) {
               completed += 1
               completed
@@ -134,9 +177,11 @@ class PingEngine(
   }
 
   /**
-   * Runs a live sampling test ONLY when [measurementProvider] is actually available.
-   * When unavailable, emits a single honest [MeasurementState.UNAVAILABLE] state with
-   * null metrics and never fabricates spikes or 100% packet loss.
+   * Runs a live time-series sampling test ONLY when [measurementProvider] is available AND
+   * explicitly advertises [MeasurementCapability.supportsTimeSeriesSampling].
+   *
+   * Scalar cached-RTT APIs (such as `ISteamNetworkingUtils::GetDirectPingToPOP`) MUST NOT be
+   * polled every second to fabricate jitter, P95, packet loss, spikes, or stability scores.
    */
   fun runLiveStressTest(
     pop: SdrPop,
@@ -144,7 +189,12 @@ class PingEngine(
     intervalMs: Long = DEFAULT_STRESS_INTERVAL_MS
   ): Flow<StressTestUiState> = flow {
     val cap = measurementProvider.capability
-    if (!cap.available) {
+    if (!cap.available || !cap.supportsTimeSeriesSampling) {
+      val reason = if (!cap.available) {
+        cap.reason
+      } else {
+        "Active measurement provider exposes scalar RTT readings only and does not support independent time-series sampling required for jitter, P95, packet loss, or spike detection."
+      }
       emit(
         StressTestUiState(
           popId = pop.id,
@@ -153,7 +203,7 @@ class PingEngine(
           totalSec = durationSeconds.coerceAtLeast(1),
           availabilityState = MeasurementState.UNAVAILABLE,
           measurementType = MeasurementType.UNAVAILABLE,
-          statusMessage = cap.reason,
+          statusMessage = reason,
           isCompleted = false
         )
       )
@@ -340,7 +390,14 @@ class PingEngine(
     }
 
     /**
-     * Helper to build a [MeasurementConfidence] label from freshness, sample count, and type.
+     * Classifies [MeasurementConfidence] from validity, freshness, and reported sample count.
+     *
+     * Never equates official API origin alone with statistical [MeasurementConfidence.HIGH]:
+     * - >= 3 fresh independent samples -> [MeasurementConfidence.HIGH]
+     * - 2 fresh independent samples, OR fresh official SDR scalar reading (`sampleCount == null`,
+     *   age <= half of `maxFreshAgeMillis`) -> [MeasurementConfidence.MEDIUM]
+     * - aged or single independent sample (`sampleCount == 1`) -> [MeasurementConfidence.LOW]
+     * - non-SUCCESS or invalid/legacy type -> [MeasurementConfidence.NONE]
      */
     fun computeConfidence(
       type: MeasurementType,
@@ -349,14 +406,15 @@ class PingEngine(
       ageMillis: Long,
       maxFreshAgeMillis: Long = (ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS * 1000f).toLong()
     ): MeasurementConfidence {
-      if (state != MeasurementState.SUCCESS || !type.isValidForRecommendations) {
+      if (state != MeasurementState.SUCCESS || !type.isValidForRecommendations || ageMillis < 0L) {
         return MeasurementConfidence.NONE
       }
       if (ageMillis > maxFreshAgeMillis) return MeasurementConfidence.LOW
       return when {
-        type.isOfficialSdr && (sampleCount ?: 0) >= 1 -> MeasurementConfidence.HIGH
-        (sampleCount ?: 0) >= 3 -> MeasurementConfidence.HIGH
-        (sampleCount ?: 0) >= 2 -> MeasurementConfidence.MEDIUM
+        sampleCount != null && sampleCount >= 3 -> MeasurementConfidence.HIGH
+        sampleCount != null && sampleCount == 2 -> MeasurementConfidence.MEDIUM
+        sampleCount == null && type.isOfficialSdr && ageMillis <= maxFreshAgeMillis / 2L ->
+          MeasurementConfidence.MEDIUM
         else -> MeasurementConfidence.LOW
       }
     }

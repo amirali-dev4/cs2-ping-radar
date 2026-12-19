@@ -1,68 +1,127 @@
-name: Build Debug APK
+name: Android CI & Release
 
 on:
   push:
     branches: [ "main", "master" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a GitHub Release for this manual run"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Explicit release tag (e.g. v1.0.1) when publish_release is true"
+        required: false
+        type: string
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  ci:
+    name: Test & Build Debug APK
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout Code
-      uses: actions/checkout@v4
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'zulu'
-        cache: gradle
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "zulu"
+          cache: gradle
 
-    - name: Grant Execute Permission for gradlew
-      run: chmod +x gradlew
+      - name: Grant Execute Permission for gradlew
+        run: chmod +x gradlew
 
-    - name: Generate Debug Keystore
-      run: keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Ensure Debug Keystore Exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-    - name: Build with Gradle
-      run: ./gradlew assembleDebug
+      - name: Run Unit & Robolectric Tests
+        run: ./gradlew :app:testDebugUnitTest --console=plain
 
-    - name: Upload APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: app-debug
-        path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
 
-    - name: Rename APK for Release
-      run: mv app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --console=plain
 
-    - name: Create GitHub Release
-      uses: softprops/action-gh-release@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: v1.0.${{ github.run_number }}
-        name: CS2 Ping Radar - v1.0.${{ github.run_number }}
-        files: app/build/outputs/apk/debug/CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk
-        body: |
-          ## 🎯 CS2 Ping Radar — v1.0.${{ github.run_number }}
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 
-          Measure real-time Counter-Strike 2 matchmaking latency directly against **Valve's official Steam Datagram Relay (SDR)** network.
+  release:
+    name: Publish GitHub Release
+    needs: ci
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
-          ### ✨ Key Features
-          - 🌐 **Official Valve SDR Integration**: Live POP & relay discovery via `GetSDRConfig` (Retrofit + Moshi) with instant **Room** database caching.
-          - ⚡ **Real UDP Relay Probing**: Concurrent 3-sample `DatagramSocket` UDP probing (2s timeout) reporting average RTT, jitter, packet loss, and stability score.
-          - 🗺️ **Interactive World Map**: Global SDR POP markers color-coded by latency (`0–40ms` green, `41–80ms` yellow, `81–120ms` orange, `120ms+` red) with animated routing arcs.
-          - 📈 **24-Hour Telemetry & Stability**: Interactive 24h Room-backed ping history chart with touch scrubbing, stability ring gauge, and one-tap `IP:Port` copy.
-          - 🇮🇷 **Bilingual RTL / LTR at Runtime**: Instant switching between **Persian (فارسی - RTL)** and **English (LTR)** without restart, bundled **Vazirmatn**, **Space Grotesk**, and **Rajdhani** fonts, plus an optional Persian numerals (`۰-۹`) toggle.
-          - 🎨 **Neon Cyberpunk UI**: Jetpack Compose Material 3 interface with Cyberpunk Dark & Neon Light themes, glassmorphism cards, shimmer highlight card, and staggered animations.
+    steps:
+      - name: Download Debug APK Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-debug
+          path: release-assets
 
-          ### 📥 Installation
-          1. Download **`CS2-Ping-Radar-v1.0.${{ github.run_number }}.apk`** from the Assets section below.
-          2. Install it on your Android device (allow installation from unknown sources if prompted).
-          3. Tap **Start Ping Test** to find your lowest-latency CS2 routing POP!
+      - name: Resolve Release Tag & Rename APK
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mv release-assets/app-debug.apk "release-assets/CS2-Ping-Radar-${TAG}.apk"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: CS2 Ping Radar — ${{ steps.meta.outputs.tag }}
+          files: release-assets/CS2-Ping-Radar-${{ steps.meta.outputs.tag }}.apk
+          body: |
+            ## CS2 Ping Radar — ${{ steps.meta.outputs.tag }}
+
+            Android app (Kotlin + Jetpack Compose) displaying official **Valve Steam Datagram Relay (SDR)** POP metadata from `GetSDRConfig` with an explicit, typed measurement architecture.
+
+            ### Current Capabilities & Honest Limitations
+            - **Valve SDR Metadata**: Fetches POP codes, coordinates, and relay IP:Port endpoints from `https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730` (cached in Room). `GetSDRConfig` provides **metadata only**, not RTT.
+            - **Standalone Android Measurement Limitation**: Official Valve SDR RTT requires the **Steamworks SDK `ISteamNetworkingUtils`** runtime and Valve partner access. In standalone Android builds, latency measurements report `UNAVAILABLE` instead of fabricating pings or sending invalid `A2S_INFO` packets to SDR relays.
+            - **Typed Measurement Architecture**: Strictly separates `DIRECT_POP_RTT`, `RELAYED_DATACENTER_RTT`, `GAME_SERVER_RTT`, `LEGACY_EXPERIMENTAL_A2S`, and `UNAVAILABLE`.
+            - **Live Stress Test Gating**: Time-series stress metrics (jitter, P95, packet loss, spikes, stability score) are disabled unless the active provider explicitly supports independent time-series sampling.
+            - **Bilingual RTL/LTR & Interactive Map**: Runtime English (LTR) / Persian (RTL) switching, Equal Earth global POP map, and non-destructive Room v4 → v5 migration isolating legacy A2S records.
+
+            ### Verification
+            Built and unit-tested via `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug` in CI before publishing.

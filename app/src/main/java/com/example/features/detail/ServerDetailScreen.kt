@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementConfidence
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
@@ -97,6 +98,7 @@ fun ServerDetailScreen(
   onStartStressTest: () -> Unit,
   onStopStressTest: () -> Unit,
   onShowCopiedToast: (String) -> Unit,
+  measurementCapability: MeasurementCapability? = null,
   sharedTransitionScope: SharedTransitionScope? = null,
   animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
@@ -219,8 +221,16 @@ fun ServerDetailScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               Column {
+                val rttLabel = if (ping != null && (ping.sampleCount ?: 0) >= 2) {
+                  stringResource(
+                    R.string.detail_rtt_avg_label,
+                    NumberFormatter.formatInt(ping.sampleCount!!, usePersianDigits)
+                  )
+                } else {
+                  stringResource(R.string.detail_rtt_estimate_label)
+                }
                 Text(
-                  text = stringResource(R.string.detail_title),
+                  text = rttLabel,
                   style = MaterialTheme.typography.labelLarge,
                   color = colors.accentCyan
                 )
@@ -383,12 +393,13 @@ fun ServerDetailScreen(
           }
         }
 
-        // Live 20s Match Stress Test
+        // Live 20s Match Stress Test (disabled when provider lacks time-series sampling)
         LiveStressTestCard(
           stressState = activeStressForThisPop,
           usePersianDigits = usePersianDigits,
           onStart = onStartStressTest,
-          onStop = onStopStressTest
+          onStop = onStopStressTest,
+          measurementCapability = measurementCapability
         )
 
         // 24h Ping History Chart

@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementState
 import com.example.core.model.StressTestUiState
 import com.example.core.util.NumberFormatter
@@ -48,8 +49,9 @@ import com.example.shared.GlassCard
 import com.example.ui.theme.LocalRadarColors
 
 /**
- * Interactive 20-second CS2 match simulation card displaying real-time UDP latency samples,
- * spike detection, P95 latency, jitter, and packet loss.
+ * Interactive 20-second stability & spike test card.
+ * Only enabled when the active measurement provider explicitly advertises
+ * [MeasurementCapability.supportsTimeSeriesSampling].
  */
 @Composable
 fun LiveStressTestCard(
@@ -57,11 +59,19 @@ fun LiveStressTestCard(
   usePersianDigits: Boolean,
   onStart: () -> Unit,
   onStop: () -> Unit,
+  measurementCapability: MeasurementCapability? = null,
   modifier: Modifier = Modifier
 ) {
   val colors = LocalRadarColors.current
   val samples = stressState.samples
-  val isUnavailable = stressState.availabilityState == MeasurementState.UNAVAILABLE && !stressState.isRunning && samples.isEmpty()
+  val timeSeriesUnsupported = measurementCapability != null &&
+    measurementCapability.available &&
+    !measurementCapability.supportsTimeSeriesSampling
+  val providerUnavailable = measurementCapability != null && !measurementCapability.available
+  val isUnavailable = (providerUnavailable || timeSeriesUnsupported ||
+    stressState.availabilityState == MeasurementState.UNAVAILABLE) &&
+    !stressState.isRunning &&
+    samples.isEmpty()
 
   GlassCard(
     modifier = modifier
@@ -111,7 +121,13 @@ fun LiveStressTestCard(
             color = colors.textPrimary
           )
           Text(
-            text = stringResource(if (isUnavailable) R.string.stress_unavailable_body else R.string.stress_subtitle),
+            text = stringResource(
+              when {
+                timeSeriesUnsupported -> R.string.stress_time_series_unsupported_body
+                isUnavailable -> R.string.stress_unavailable_body
+                else -> R.string.stress_subtitle
+              }
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary
           )

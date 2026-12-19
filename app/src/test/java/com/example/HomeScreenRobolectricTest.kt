@@ -22,6 +22,7 @@ import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
 import com.example.core.model.PingResult
 import com.example.core.model.PingStatus
+import com.example.core.model.RecommendationBasis
 import com.example.core.model.RecommendationOutcome
 import com.example.core.model.ScanProgress
 import com.example.core.model.SdrPop
@@ -130,7 +131,9 @@ class HomeScreenRobolectricTest {
       usedHourWindow = true,
       deltaFrom24hMs = 0,
       measurementType = MeasurementType.DIRECT_POP_RTT,
-      confidence = MeasurementConfidence.HIGH
+      confidence = MeasurementConfidence.HIGH,
+      basis = RecommendationBasis.LIVE_AND_HISTORY,
+      historicalObservationCount = 2
     )
 
     composeTestRule.setContent {
@@ -181,6 +184,8 @@ class HomeScreenRobolectricTest {
     assertEquals(LayoutDirection.Ltr, observedDirection)
     composeTestRule.onNodeWithText("BEST SDR POP FOR YOU").assertIsDisplayed()
     composeTestRule.onNodeWithTag("ai_route_optimizer_badge", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithTag("recommendation_basis_pill", useUnmergedTree = true).assertIsDisplayed()
+    composeTestRule.onNodeWithText("Live + History (2)", useUnmergedTree = true).assertIsDisplayed()
     composeTestRule.onNodeWithText("Start Ping Test").assertIsDisplayed()
     composeTestRule.onNodeWithTag("bento_stat_coverage").assertDoesNotExist()
     composeTestRule.onNodeWithTag("bento_stat_avg_ping").assertDoesNotExist()

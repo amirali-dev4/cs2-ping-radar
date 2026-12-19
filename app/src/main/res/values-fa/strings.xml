@@ -87,12 +87,14 @@
     <string name="detail_unavailable_reason">سنجش واقعی پینگ Valve SDR نیازمند Steamworks SDK ISteamNetworkingUtils و دسترسی همکار والو است. نسخه متن‌باز GameNetworkingSockets در اندروید به شبکه تولیدی SDR والو دسترسی ندارد.</string>
     <string name="measurement_unavailable_toast">سنجش رسمی Valve SDR در اندروید مستقل در دسترس نیست (نیازمند Steamworks SDK).</string>
     <string name="measurement_initializing_toast">شبکه رله SDR هنوز در حال اندازه‌گیری است. چند لحظه دیگر دوباره تلاش کنید.</string>
+    <string name="measurement_stale_toast">داده‌های پینگ SDR قدیمی هستند و هنوز تازه‌سازی نشده‌اند.</string>
     <string name="measurement_failed_toast">سنجش پینگ برای %1$s ناموفق بود</string>
     <string name="compare_winner_incompatible">انواع اندازه‌گیری ناسازگار یا داده قدیمی — مقایسه ممکن نیست</string>
     <string name="compare_winner_insufficient">داده معتبر کافی برای مقایسه وجود ندارد</string>
     <string name="compare_no_valid_measurements">داده معتبر غیرقدیمی برای ذخیره وجود ندارد</string>
     <string name="stress_unavailable_title">تست استرس زنده SDR در دسترس نیست</string>
     <string name="stress_unavailable_body">ارسال بسته‌های A2S_INFO به رله‌های Valve SDR تاخیر CS2 را نمی‌سنجد. برای تست زنده نیازمند محیط Steamworks ISteamNetworkingUtils یا سرور بازی سازگار است.</string>
+    <string name="stress_time_series_unsupported_body">ارائه‌دهنده فعلی فقط مقادیر تکی RTT ارائه می‌دهد و از نمونه‌برداری سری‌زمانی مستقل برای محاسبه جیتر، صدک ۹۵، اتلاف بسته یا اسپایک پشتیبانی نمی‌کند.</string>
     <string name="settings_measurement_status_label">موتور سنجش SDR</string>
     <string name="settings_measurement_status_unavailable">در دسترس نیست (نیازمند Steamworks SDK ISteamNetworkingUtils)</string>
     <string name="settings_measurement_status_available">فعال (%1$s)</string>
@@ -126,6 +128,8 @@
 
     <!-- POP Detail -->
     <string name="detail_title">تله‌متری گره SDR</string>
+    <string name="detail_rtt_estimate_label">RTT تخمینی</string>
+    <string name="detail_rtt_avg_label">میانگین RTT (%1$s نمونه)</string>
     <string name="detail_valve_sdr_title">Valve SDR - %1$s</string>
     <string name="detail_tested_relay">رله تست‌شده (IP:Port)</string>
     <string name="detail_pop_code">کد POP</string>
@@ -202,7 +206,7 @@
     <!-- Live 20s Match Stress Test -->
     <string name="stress_badge">شبیه‌سازی راند زنده</string>
     <string name="stress_title">تست استرس ۲۰ ثانیه‌ای و شکار اسپایک</string>
-    <string name="stress_subtitle">ارسال ۱ بسته UDP در هر ثانیه برای تشخیص لگ و اتلاف لحظه‌ای</string>
+    <string name="stress_subtitle">نیازمند نمونه‌برداری سری‌زمانی مستقل برای تشخیص اسپایک و اتلاف بسته</string>
     <string name="stress_start">شروع تست ۲۰ث</string>
     <string name="stress_stop">توقف</string>
     <string name="stress_sec_suffix">ث</string>
@@ -232,13 +236,16 @@
 
     <!-- Smart 24h Hourly Advisor -->
     <string name="advisor_badge">پیشنهاد هوشمند برای این ساعت</string>
-    <string name="advisor_window_insight">بر اساس %1$s تست حوالی ساعت %2$s • پایداری %3$s%%</string>
-    <string name="advisor_24h_insight">بر اساس %1$s تست ۲۴ ساعته • پایداری %2$s%%</string>
+    <string name="advisor_window_insight">بر اساس %1$s مشاهده حوالی ساعت %2$s • پایداری %3$s%%</string>
+    <string name="advisor_24h_insight">بر اساس %1$s مشاهده ۲۴ ساعته • پایداری %2$s%%</string>
+    <string name="advisor_basis_live">اندازه‌گیری زنده</string>
+    <string name="advisor_basis_live_history">زنده + تاریخچه (%1$s)</string>
+    <string name="advisor_basis_history_only">تخمین تاریخی (%1$s)</string>
 
     <!-- Bento Quick Stats -->
     <string name="bento_coverage_title">پوشش شبکه SDR</string>
     <string name="bento_optimal_sub">%1$s گره عالی</string>
-    <string name="bento_avg_ping_title">میانگین پینگ</string>
+    <string name="bento_avg_ping_title">RTT تخمینی</string>
     <string name="bento_stability_sub">پایداری %1$s%%</string>
     <string name="bento_ready_sub">آماده تست</string>
 

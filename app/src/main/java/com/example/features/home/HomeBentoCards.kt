@@ -54,8 +54,10 @@ import com.example.R
 import com.example.core.model.MeasurementCapability
 import com.example.core.model.MeasurementState
 import com.example.core.model.MeasurementType
+import com.example.core.model.RecommendationBasis
 import com.example.core.model.RecommendationOutcome
 import com.example.core.model.SdrPopWithPing
+import com.example.core.util.NumberFormatter
 import com.example.shared.AnimatedPingDisplay
 import com.example.shared.GlassCard
 import com.example.shared.PingStatusChip
@@ -74,7 +76,6 @@ fun BestPopHeroCard(
   onClick: (SdrPopWithPing) -> Unit
 ) {
   val colors = LocalRadarColors.current
-  val showOptimizerBadge = recommendationOutcome is RecommendationOutcome.Available
 
   GlassCard(
     modifier = Modifier
@@ -152,9 +153,15 @@ fun BestPopHeroCard(
               fontWeight = FontWeight.Bold
             )
           }
-          if (showOptimizerBadge) {
+          if (recommendationOutcome is RecommendationOutcome.Available) {
             Spacer(modifier = Modifier.height(8.dp))
             AiRouteOptimizerBadge()
+            Spacer(modifier = Modifier.height(5.dp))
+            RecommendationBasisPill(
+              basis = recommendationOutcome.basis,
+              historicalCount = recommendationOutcome.recommendation.historicalObservationCount,
+              usePersianDigits = usePersianDigits
+            )
           }
           if (ping != null) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -235,6 +242,43 @@ fun MeasurementTypePill(
       .clip(RoundedCornerShape(50))
       .background(tint.copy(alpha = 0.14f))
       .padding(horizontal = 8.dp, vertical = 2.dp)
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = tint,
+      fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
+  }
+}
+
+@Composable
+fun RecommendationBasisPill(
+  basis: RecommendationBasis,
+  historicalCount: Int,
+  usePersianDigits: Boolean,
+  modifier: Modifier = Modifier
+) {
+  val colors = LocalRadarColors.current
+  val formattedCount = NumberFormatter.formatInt(historicalCount, usePersianDigits)
+  val label = when (basis) {
+    RecommendationBasis.LIVE_MEASUREMENT -> stringResource(R.string.advisor_basis_live)
+    RecommendationBasis.LIVE_AND_HISTORY -> stringResource(R.string.advisor_basis_live_history, formattedCount)
+    RecommendationBasis.HISTORICAL_PATTERN -> stringResource(R.string.advisor_basis_history_only, formattedCount)
+  }
+  val tint = when (basis) {
+    RecommendationBasis.LIVE_MEASUREMENT -> colors.accentGreen
+    RecommendationBasis.LIVE_AND_HISTORY -> colors.accentCyan
+    RecommendationBasis.HISTORICAL_PATTERN -> colors.accentYellow
+  }
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(50))
+      .background(tint.copy(alpha = 0.14f))
+      .padding(horizontal = 8.dp, vertical = 2.dp)
+      .testTag("recommendation_basis_pill")
   ) {
     Text(
       text = label,

@@ -55,7 +55,15 @@ enum class MeasurementState {
 }
 
 /**
- * Data confidence level, intentionally separated from latency quality and stability.
+ * Data confidence level, intentionally separated from latency quality, stability, and origin.
+ *
+ * Official API origin alone MUST NOT be equated with [HIGH] statistical confidence:
+ * - [HIGH]: Fresh measurement backed by >= 3 independently observed network samples.
+ * - [MEDIUM]: Fresh scalar API reading from an official SDR getter (no independent sample count
+ *   reported; `sampleCount == null`), or 2 fresh independent samples.
+ * - [LOW]: Aged reading within the upper half of the freshness window, single independent sample
+ *   (`sampleCount == 1`), or historical-only pattern estimate.
+ * - [NONE]: Unavailable, initializing, failed, stale, or legacy/invalid measurement.
  */
 enum class MeasurementConfidence {
   HIGH,
@@ -88,7 +96,14 @@ data class MeasurementCapability(
   val available: Boolean,
   val supportedTypes: Set<MeasurementType>,
   val status: MeasurementState,
-  val reason: String
+  val reason: String,
+  /**
+   * True ONLY when the provider can perform genuine independent time-series sampling suitable
+   * for deriving jitter, P95, packet loss, spikes, and stability score.
+   * Scalar cached-RTT getters (such as `ISteamNetworkingUtils::GetDirectPingToPOP`) MUST keep
+   * this `false`.
+   */
+  val supportsTimeSeriesSampling: Boolean = false
 )
 
 /**
@@ -106,6 +121,10 @@ data class MeasurementResult(
   val jitterMs: Int? = null,
   val packetLossPercent: Int? = null,
   val stabilityScore: Int? = null,
+  /**
+   * Number of independent network samples reported by the provider, or `null` when the value is
+   * a scalar API reading (never fabricate `1` for scalar getters).
+   */
   val sampleCount: Int? = null,
   val confidence: MeasurementConfidence = MeasurementConfidence.NONE,
   val timestampMillis: Long,
@@ -121,10 +140,26 @@ data class MeasurementResult(
 }
 
 /**
+ * Explicitly identifies the evidence basis behind a [SmartRecommendation].
+ * Prevents historical estimates from ever being presented as current live measurements.
+ */
+enum class RecommendationBasis {
+  /** Derived solely from fresh live measurement(s) within `liveMaxAgeMs`. */
+  LIVE_MEASUREMENT,
+  /** Combines a fresh live measurement with compatible historical observations. */
+  LIVE_AND_HISTORY,
+  /** Derived solely from compatible historical observations (no fresh live reading). */
+  HISTORICAL_PATTERN
+}
+
+/**
  * Explicit outcome returned by [com.example.core.network.SmartServerAdvisor.recommendOutcome].
  */
 sealed interface RecommendationOutcome {
-  data class Available(val recommendation: SmartRecommendation) : RecommendationOutcome
+  data class Available(
+    val recommendation: SmartRecommendation,
+    val basis: RecommendationBasis = recommendation.basis
+  ) : RecommendationOutcome
 
   data class InsufficientData(
     val reason: String,

@@ -10,6 +10,7 @@ import com.example.core.model.RelayNetworkAvailability
 import com.example.core.model.SdrPop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -76,21 +77,32 @@ class UnavailableValveSdrNativeBridge(
 /**
  * Production measurement provider for Valve Steam Datagram Relay (SDR) POPs.
  *
- * Enforces:
- * - Single-flight initialization via [Mutex] (never calls `InitRelayNetworkAccess()` redundantly).
- * - Explicit validation of POP ID format and membership in `GetPOPList()` (when available).
- * - Strict sentinel handling (`-1` Failed, `-2` Unknown, other negatives invalid).
- * - Strict separation between [MeasurementType.DIRECT_POP_RTT] and [MeasurementType.RELAYED_DATACENTER_RTT].
- * - Zero fabrication of jitter, packet loss, or stability score (left `null` when native API provides scalar RTT only).
+ * Lifecycle & integrity guarantees (aligned with Valve `ISteamNetworkingUtils` docs):
+ * - Single-flight initialization via [Mutex] (`InitRelayNetworkAccess()` called at most once).
+ * - Scan-level ping freshness via [ensurePingDataFresh]: invokes `CheckPingDataUpToDate()` at most
+ *   once per user-triggered scan, skips calling it if a measurement is already running, and waits
+ *   with a bounded timeout (~10s documented duration) while respecting coroutine cancellation.
+ * - Ordinary per-POP reads ([measureDirectPopRtt] / [measureRelayedDataCenterRtt]) NEVER call
+ *   `CheckPingDataUpToDate()` and NEVER return [MeasurementState.SUCCESS] on stale/refreshing data.
+ * - Advertises `supportsTimeSeriesSampling = false` because scalar SDR getters do not emit
+ *   independent packet samples suitable for deriving jitter, P95, packet loss, or stability score.
+ * - Reports `sampleCount = null` and freshness-based [MeasurementConfidence] (`MEDIUM` / `LOW`,
+ *   never `HIGH`) for scalar API readings.
  */
 class ValveSdrMeasurementProvider(
   private val bridge: ValveSdrNativeBridge = UnavailableValveSdrNativeBridge(),
-  private val maxPingAgeSeconds: Float = ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS
+  private val maxPingAgeSeconds: Float = ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS,
+  private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : PopMeasurementProvider {
 
   private val initMutex = Mutex()
+  private val refreshMutex = Mutex()
+
   @Volatile private var initCalled: Boolean = false
   @Volatile private var isShutDown: Boolean = false
+  @Volatile private var pingDataVerifiedFresh: Boolean = false
+  @Volatile private var verifiedFreshAtMs: Long? = null
+  @Volatile private var verifiedMaxAgeMs: Long = (maxPingAgeSeconds * 1000f).toLong().coerceAtLeast(1L)
 
   override val capability: MeasurementCapability
     get() = if (bridge.isAvailable && !isShutDown) {
@@ -100,15 +112,19 @@ class ValveSdrMeasurementProvider(
           MeasurementType.DIRECT_POP_RTT,
           MeasurementType.RELAYED_DATACENTER_RTT
         ),
-        status = mapAvailabilityToState(runCatching { bridge.getRelayNetworkStatus() }.getOrDefault(RelayNetworkAvailability.UNKNOWN)),
-        reason = "Valve SDR native bridge ready"
+        status = mapAvailabilityToState(
+          runCatching { bridge.getRelayNetworkStatus() }.getOrDefault(RelayNetworkAvailability.UNKNOWN)
+        ),
+        reason = "Valve SDR native bridge ready (scalar RTT getters; no independent time-series sampling)",
+        supportsTimeSeriesSampling = false
       )
     } else {
       MeasurementCapability(
         available = false,
         supportedTypes = emptySet(),
         status = MeasurementState.UNAVAILABLE,
-        reason = if (isShutDown) "Provider shut down" else bridge.unavailableReason
+        reason = if (isShutDown) "Provider shut down" else bridge.unavailableReason,
+        supportsTimeSeriesSampling = false
       )
     }
 
@@ -169,6 +185,143 @@ class ValveSdrMeasurementProvider(
     }
   }
 
+  override suspend fun ensurePingDataFresh(
+    maxAgeSeconds: Float,
+    timeoutMs: Long,
+    pollIntervalMs: Long
+  ): MeasurementState {
+    currentCoroutineContext().ensureActive()
+    if (!bridge.isAvailable || isShutDown) {
+      markNotFresh()
+      return MeasurementState.UNAVAILABLE
+    }
+
+    val safeMaxAgeMs = (maxAgeSeconds * 1000f).toLong().coerceAtLeast(1L)
+    val safePollMs = pollIntervalMs.coerceAtLeast(1L)
+    val safeTimeoutMs = timeoutMs.coerceAtLeast(0L)
+
+    return refreshMutex.withLock {
+      currentCoroutineContext().ensureActive()
+      val initState = initialize()
+      currentCoroutineContext().ensureActive()
+
+      when (initState) {
+        MeasurementState.UNAVAILABLE -> {
+          markNotFresh()
+          return@withLock MeasurementState.UNAVAILABLE
+        }
+        MeasurementState.FAILED -> {
+          markNotFresh()
+          return@withLock MeasurementState.FAILED
+        }
+        else -> Unit
+      }
+
+      // If a measurement cycle is already running, wait for it without calling
+      // CheckPingDataUpToDate() unnecessarily (Valve recommends avoiding redundant calls).
+      val alreadyRunning = isMeasurementInProgress()
+      if (alreadyRunning) {
+        markNotFresh()
+        return@withLock awaitMeasurementCompletion(safeMaxAgeMs, safeTimeoutMs, safePollMs)
+      }
+
+      // Otherwise perform at most ONE explicit CheckPingDataUpToDate() call for this scan.
+      val upToDate = try {
+        bridge.checkPingDataUpToDate(maxAgeSeconds)
+      } catch (e: CancellationException) {
+        markNotFresh()
+        throw e
+      } catch (_: Exception) {
+        markNotFresh()
+        return@withLock MeasurementState.FAILED
+      }
+
+      if (upToDate) {
+        val status = getRelayNetworkStatus()
+        return@withLock when (status) {
+          RelayNetworkAvailability.CURRENT -> {
+            markFresh(safeMaxAgeMs)
+            MeasurementState.SUCCESS
+          }
+          RelayNetworkAvailability.FAILED -> {
+            markNotFresh()
+            MeasurementState.FAILED
+          }
+          RelayNetworkAvailability.CANNOT_TRY,
+          RelayNetworkAvailability.UNKNOWN -> {
+            markNotFresh()
+            MeasurementState.UNAVAILABLE
+          }
+          else -> {
+            markNotFresh()
+            MeasurementState.INITIALIZING
+          }
+        }
+      }
+
+      // CheckPingDataUpToDate() returned false: if Valve started a refresh, wait with bounded timeout.
+      markNotFresh()
+      if (!isMeasurementInProgress()) {
+        return@withLock MeasurementState.STALE
+      }
+      awaitMeasurementCompletion(safeMaxAgeMs, safeTimeoutMs, safePollMs)
+    }
+  }
+
+  private suspend fun awaitMeasurementCompletion(
+    maxAgeMs: Long,
+    timeoutMs: Long,
+    pollIntervalMs: Long
+  ): MeasurementState {
+    val startClock = clockMs()
+    var waitedMs = 0L
+
+    while (waitedMs < timeoutMs && (clockMs() - startClock) < timeoutMs) {
+      currentCoroutineContext().ensureActive()
+      delay(pollIntervalMs)
+      waitedMs += pollIntervalMs
+      currentCoroutineContext().ensureActive()
+
+      if (!isMeasurementInProgress()) {
+        val status = getRelayNetworkStatus()
+        return when (status) {
+          RelayNetworkAvailability.CURRENT -> {
+            markFresh(maxAgeMs)
+            MeasurementState.SUCCESS
+          }
+          RelayNetworkAvailability.FAILED -> {
+            markNotFresh()
+            MeasurementState.FAILED
+          }
+          RelayNetworkAvailability.CANNOT_TRY,
+          RelayNetworkAvailability.UNKNOWN -> {
+            markNotFresh()
+            MeasurementState.UNAVAILABLE
+          }
+          else -> {
+            markNotFresh()
+            MeasurementState.STALE
+          }
+        }
+      }
+    }
+
+    // Timeout elapsed while measurement is still running — never return SUCCESS with old data.
+    markNotFresh()
+    return MeasurementState.INITIALIZING
+  }
+
+  private fun markFresh(maxAgeMs: Long) {
+    pingDataVerifiedFresh = true
+    verifiedFreshAtMs = clockMs()
+    verifiedMaxAgeMs = maxAgeMs
+  }
+
+  private fun markNotFresh() {
+    pingDataVerifiedFresh = false
+    verifiedFreshAtMs = null
+  }
+
   override suspend fun measureDirectPopRtt(
     popId: String,
     nowMillis: Long
@@ -194,6 +347,7 @@ class ValveSdrMeasurementProvider(
 
   override fun shutdown() {
     isShutDown = true
+    markNotFresh()
     if (bridge.isAvailable) {
       runCatching { bridge.shutdown() }
     }
@@ -284,8 +438,14 @@ class ValveSdrMeasurementProvider(
       )
     }
 
-    val upToDate = isPingDataUpToDate(maxPingAgeSeconds)
-    if (!upToDate) {
+    // Per-POP reads NEVER call CheckPingDataUpToDate().
+    // Freshness must be verified once per scan via ensurePingDataFresh().
+    val freshAt = verifiedFreshAtMs
+    val ageMs = if (freshAt != null) (clockMs() - freshAt).coerceAtLeast(0L) else Long.MAX_VALUE
+    if (!pingDataVerifiedFresh || freshAt == null || ageMs > verifiedMaxAgeMs) {
+      if (ageMs > verifiedMaxAgeMs) {
+        markNotFresh()
+      }
       val stillInProgress = isMeasurementInProgress()
       return MeasurementResult(
         popId = normalizedPopId,
@@ -298,7 +458,7 @@ class ValveSdrMeasurementProvider(
         errorMessage = if (stillInProgress) {
           "Refreshing stale SDR ping data."
         } else {
-          "SDR ping data exceeded freshness window (${maxPingAgeSeconds.toInt()}s)."
+          "SDR ping data freshness has not been verified within ${(verifiedMaxAgeMs / 1000L)}s. Call ensurePingDataFresh() once per scan."
         }
       )
     }
@@ -311,7 +471,12 @@ class ValveSdrMeasurementProvider(
           val sample = bridge.getPingToDataCenter(normalizedPopId)
           sample.rttMs to sample.viaRelayPopId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         }
-        else -> return unavailableResult(normalizedPopId, MeasurementType.UNAVAILABLE, nowMillis, "Unsupported measurement type: $type")
+        else -> return unavailableResult(
+          normalizedPopId,
+          MeasurementType.UNAVAILABLE,
+          nowMillis,
+          "Unsupported measurement type: $type"
+        )
       }
 
       when (val decoded = ValveSdrConstants.decodePingSentinel(rawMs)) {
@@ -322,13 +487,17 @@ class ValveSdrMeasurementProvider(
           state = MeasurementState.SUCCESS,
           rttMs = decoded.rttMs,
           viaRelayPopId = viaRelay,
-          // Scalar ISteamNetworkingUtils getters do not return jitter or packet loss.
-          // Keep them null instead of fabricating 0.
+          // Scalar ISteamNetworkingUtils getters do not return jitter, packet loss, or sample counts.
+          // Keep them null instead of fabricating 0 or 1.
           jitterMs = null,
           packetLossPercent = null,
           stabilityScore = null,
-          sampleCount = 1,
-          confidence = MeasurementConfidence.HIGH,
+          sampleCount = null,
+          confidence = if (ageMs <= verifiedMaxAgeMs / 2L) {
+            MeasurementConfidence.MEDIUM
+          } else {
+            MeasurementConfidence.LOW
+          },
           timestampMillis = nowMillis
         )
         ValveSdrConstants.DecodedPing.Failed -> MeasurementResult(
@@ -395,6 +564,7 @@ class ValveSdrMeasurementProvider(
     jitterMs = null,
     packetLossPercent = null,
     stabilityScore = null,
+    sampleCount = null,
     confidence = MeasurementConfidence.NONE,
     timestampMillis = nowMillis,
     errorMessage = reason

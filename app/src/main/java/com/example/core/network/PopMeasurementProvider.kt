@@ -19,6 +19,12 @@ object ValveSdrConstants {
   /** Recommended cache freshness window when checking ping data age (5 minutes). */
   const val DEFAULT_MAX_PING_AGE_SECONDS = 300f
 
+  /** Documented Valve ISteamNetworkingUtils ping measurement duration (~10 seconds). */
+  const val DEFAULT_REFRESH_TIMEOUT_MS = 10_000L
+
+  /** Polling interval while waiting for an active ping measurement to complete. */
+  const val DEFAULT_REFRESH_POLL_INTERVAL_MS = 250L
+
   /** Maximum time to wait for relay initialization when explicitly triggered. */
   const val DEFAULT_INIT_TIMEOUT_MS = 12_000L
 
@@ -50,9 +56,11 @@ object ValveSdrConstants {
  * Clean abstraction for POP latency measurement providers.
  *
  * Implementations MUST:
- * - Clearly advertise their real [capability] (never claim availability when unsupported).
+ * - Clearly advertise their real [capability] (never claim availability or time-series sampling when unsupported).
+ * - Manage ping-data freshness at scan level via [ensurePingDataFresh] (calling `CheckPingDataUpToDate()`
+ *   at most once per scan) rather than inside ordinary per-POP reads.
  * - Explicitly tag returned [MeasurementResult]s with their exact [com.example.core.model.MeasurementType].
- * - Never fabricate RTT, jitter, packet loss, or stability score as `0` when unavailable.
+ * - Never fabricate RTT, sample count, jitter, packet loss, or stability score as `0`/`1` when unavailable.
  * - Handle cancellation cleanly without leaking resources.
  */
 interface PopMeasurementProvider {
@@ -69,7 +77,22 @@ interface PopMeasurementProvider {
   suspend fun isMeasurementInProgress(): Boolean
 
   /**
-   * Direct client-to-POP RTT measurement (e.g., `ISteamNetworkingUtils::GetDirectPingToPOP`).
+   * Scan-level freshness management.
+   *
+   * Must be invoked at most once per user-triggered scan before calling per-POP reads.
+   * Returns [MeasurementState.SUCCESS] ONLY when ping data is confirmed fresh or an active refresh
+   * completed with [RelayNetworkAvailability.CURRENT]. Never returns [MeasurementState.SUCCESS]
+   * using stale, refreshing, timed-out, or unavailable data.
+   */
+  suspend fun ensurePingDataFresh(
+    maxAgeSeconds: Float = ValveSdrConstants.DEFAULT_MAX_PING_AGE_SECONDS,
+    timeoutMs: Long = ValveSdrConstants.DEFAULT_REFRESH_TIMEOUT_MS,
+    pollIntervalMs: Long = ValveSdrConstants.DEFAULT_REFRESH_POLL_INTERVAL_MS
+  ): MeasurementState
+
+  /**
+   * Direct client-to-POP RTT read (e.g., `ISteamNetworkingUtils::GetDirectPingToPOP`).
+   * MUST NOT call `CheckPingDataUpToDate()`.
    */
   suspend fun measureDirectPopRtt(
     popId: String,
@@ -77,7 +100,8 @@ interface PopMeasurementProvider {
   ): MeasurementResult
 
   /**
-   * Relayed end-to-end datacenter RTT measurement (e.g., `ISteamNetworkingUtils::GetPingToDataCenter`).
+   * Relayed end-to-end datacenter RTT read (e.g., `ISteamNetworkingUtils::GetPingToDataCenter`).
+   * MUST NOT call `CheckPingDataUpToDate()`.
    */
   suspend fun measureRelayedDataCenterRtt(
     popId: String,
@@ -85,7 +109,8 @@ interface PopMeasurementProvider {
   ): MeasurementResult
 
   /**
-   * Measures the specified [pop] using the provider's best supported valid method.
+   * Reads the specified [pop] using the provider's best supported valid method.
+   * MUST NOT trigger an implicit scan-wide refresh.
    */
   suspend fun measurePop(
     pop: SdrPop,

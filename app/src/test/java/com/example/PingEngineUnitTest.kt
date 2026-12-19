@@ -82,9 +82,14 @@ class PingEngineUnitTest {
     var directPings: Map<String, Int> = emptyMap(),
     var relayedPings: Map<String, RelayedPingSample> = emptyMap(),
     var throwOnInit: Throwable? = null,
-    var throwOnDirectPing: Throwable? = null
+    var throwOnDirectPing: Throwable? = null,
+    var onCheckUpToDate: ((Float) -> Boolean)? = null,
+    var onIsInProgress: (() -> Boolean)? = null
   ) : ValveSdrNativeBridge {
     val initCalls = AtomicInteger(0)
+    val checkUpToDateCalls = AtomicInteger(0)
+    val inProgressCalls = AtomicInteger(0)
+    val directPingCalls = AtomicInteger(0)
     var shutdownCalled = false
 
     override fun initRelayNetworkAccess() {
@@ -93,11 +98,20 @@ class PingEngineUnitTest {
     }
 
     override fun getRelayNetworkStatus(): RelayNetworkAvailability = status
-    override fun checkPingDataUpToDate(maxAgeSeconds: Float): Boolean = upToDate
-    override fun isPingMeasurementInProgress(): Boolean = inProgress
+    override fun checkPingDataUpToDate(maxAgeSeconds: Float): Boolean {
+      checkUpToDateCalls.incrementAndGet()
+      return onCheckUpToDate?.invoke(maxAgeSeconds) ?: upToDate
+    }
+
+    override fun isPingMeasurementInProgress(): Boolean {
+      inProgressCalls.incrementAndGet()
+      return onIsInProgress?.invoke() ?: inProgress
+    }
+
     override fun getPopCount(): Int = pops.size
     override fun getPopList(): List<String> = pops
     override fun getDirectPingToPop(popId: String): Int {
+      directPingCalls.incrementAndGet()
       throwOnDirectPing?.let { throw it }
       return directPings[popId] ?: ValveSdrConstants.PING_UNKNOWN
     }
@@ -113,13 +127,15 @@ class PingEngineUnitTest {
   private fun fakeProvider(
     available: Boolean = true,
     supportedTypes: Set<MeasurementType> = setOf(MeasurementType.DIRECT_POP_RTT),
+    supportsTimeSeriesSampling: Boolean = false,
     onMeasure: suspend (SdrPop, Long) -> MeasurementResult
   ): PopMeasurementProvider = object : PopMeasurementProvider {
     override val capability = MeasurementCapability(
       available = available,
       supportedTypes = if (available) supportedTypes else emptySet(),
       status = if (available) MeasurementState.SUCCESS else MeasurementState.UNAVAILABLE,
-      reason = if (available) "Fake ready" else "Fake unavailable"
+      reason = if (available) "Fake ready" else "Fake unavailable",
+      supportsTimeSeriesSampling = available && supportsTimeSeriesSampling
     )
 
     override suspend fun initialize(): MeasurementState =
@@ -130,6 +146,12 @@ class PingEngineUnitTest {
 
     override suspend fun isPingDataUpToDate(maxAgeSeconds: Float): Boolean = available
     override suspend fun isMeasurementInProgress(): Boolean = false
+
+    override suspend fun ensurePingDataFresh(
+      maxAgeSeconds: Float,
+      timeoutMs: Long,
+      pollIntervalMs: Long
+    ): MeasurementState = if (available) MeasurementState.SUCCESS else MeasurementState.UNAVAILABLE
 
     override suspend fun measureDirectPopRtt(popId: String, nowMillis: Long): MeasurementResult =
       onMeasure(samplePop(popId), nowMillis)
@@ -286,18 +308,25 @@ class PingEngineUnitTest {
   }
 
   @Test
-  fun `ValveSdrMeasurementProvider initializes single-flight and distinguishes direct vs relayed RTT`() = runTest {
+  fun `ValveSdrMeasurementProvider initializes single-flight and distinguishes direct vs relayed RTT with scalar confidence`() = runTest {
     val bridge = FakeValveSdrBridge(
       directPings = mapOf("fra" to 48, "dxb" to 22),
       relayedPings = mapOf("iad" to RelayedPingSample(rttMs = 112, viaRelayPopId = "lhr"))
     )
-    val provider = ValveSdrMeasurementProvider(bridge = bridge)
+    var nowMs = 5_000L
+    val provider = ValveSdrMeasurementProvider(bridge = bridge, clockMs = { nowMs })
+
+    assertFalse(provider.capability.supportsTimeSeriesSampling)
 
     val initResults = List(6) { async { provider.initialize() } }.awaitAll()
     assertTrue(initResults.all { it == MeasurementState.SUCCESS })
     assertEquals(1, bridge.initCalls.get())
 
-    val direct = provider.measureDirectPopRtt("FRA", nowMillis = 5000L)
+    // Verify scan-level freshness once before reading multiple POPs
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh())
+    assertEquals(1, bridge.checkUpToDateCalls.get())
+
+    val direct = provider.measureDirectPopRtt("FRA", nowMillis = nowMs)
     assertEquals("fra", direct.popId)
     assertEquals(MeasurementType.DIRECT_POP_RTT, direct.type)
     assertEquals(MeasurementState.SUCCESS, direct.state)
@@ -306,9 +335,12 @@ class PingEngineUnitTest {
     assertNull(direct.jitterMs)
     assertNull(direct.packetLossPercent)
     assertNull(direct.stabilityScore)
-    assertEquals(MeasurementConfidence.HIGH, direct.confidence)
+    assertNull(direct.sampleCount)
+    assertEquals(MeasurementConfidence.MEDIUM, direct.confidence)
 
-    val relayed = provider.measureRelayedDataCenterRtt("iad", nowMillis = 5000L)
+    // Move into upper half of freshness window (200s out of 300s) -> confidence drops to LOW
+    nowMs += 200_000L
+    val relayed = provider.measureRelayedDataCenterRtt("iad", nowMillis = nowMs)
     assertEquals(MeasurementType.RELAYED_DATACENTER_RTT, relayed.type)
     assertEquals(MeasurementState.SUCCESS, relayed.state)
     assertEquals(112, relayed.rttMs)
@@ -316,6 +348,11 @@ class PingEngineUnitTest {
     assertNull(relayed.jitterMs)
     assertNull(relayed.packetLossPercent)
     assertNull(relayed.stabilityScore)
+    assertNull(relayed.sampleCount)
+    assertEquals(MeasurementConfidence.LOW, relayed.confidence)
+
+    // Per-POP reads must NEVER call CheckPingDataUpToDate() again.
+    assertEquals(1, bridge.checkUpToDateCalls.get())
   }
 
   @Test
@@ -325,6 +362,7 @@ class PingEngineUnitTest {
       directPings = mapOf("fra" to -1, "dxb" to -2, "iad" to -99)
     )
     val sentinelProvider = ValveSdrMeasurementProvider(sentinelBridge)
+    assertEquals(MeasurementState.SUCCESS, sentinelProvider.ensurePingDataFresh())
     assertEquals(MeasurementState.FAILED, sentinelProvider.measureDirectPopRtt("fra").state)
     assertNull(sentinelProvider.measureDirectPopRtt("fra").rttMs)
     assertEquals(MeasurementState.INITIALIZING, sentinelProvider.measureDirectPopRtt("dxb").state)
@@ -338,21 +376,146 @@ class PingEngineUnitTest {
 
     // 3. Init failure
     val failedBridge = FakeValveSdrBridge(throwOnInit = IllegalStateException("SDK init boom"))
+    assertEquals(MeasurementState.FAILED, ValveSdrMeasurementProvider(failedBridge).ensurePingDataFresh())
     assertEquals(MeasurementState.FAILED, ValveSdrMeasurementProvider(failedBridge).measureDirectPopRtt("fra").state)
 
     // 4. Measurement in progress
     val busyBridge = FakeValveSdrBridge(status = RelayNetworkAvailability.ATTEMPTING, inProgress = true)
     assertEquals(MeasurementState.INITIALIZING, ValveSdrMeasurementProvider(busyBridge).measureDirectPopRtt("fra").state)
 
-    // 5. Stale ping data
+    // 5. Stale ping data stays STALE and per-POP reads never trigger CheckPingDataUpToDate()
     val staleBridge = FakeValveSdrBridge(upToDate = false, inProgress = false)
-    assertEquals(MeasurementState.STALE, ValveSdrMeasurementProvider(staleBridge).measureDirectPopRtt("fra").state)
+    val staleProvider = ValveSdrMeasurementProvider(staleBridge)
+    assertEquals(MeasurementState.STALE, staleProvider.ensurePingDataFresh())
+    assertEquals(1, staleBridge.checkUpToDateCalls.get())
+    val staleResult = staleProvider.measureDirectPopRtt("fra")
+    assertEquals(MeasurementState.STALE, staleResult.state)
+    assertNull(staleResult.rttMs)
+    assertEquals(1, staleBridge.checkUpToDateCalls.get())
+  }
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  @Test
+  fun `ValveSdrMeasurementProvider refresh lifecycle enforces one refresh per scan, waits on in-progress, handles timeout and cancellation`() = runTest {
+    val dispatcher = StandardTestDispatcher(testScheduler)
+
+    // Case A: Scan over 3 POPs invokes CheckPingDataUpToDate() exactly once (no repeated refresh per POP).
+    val scanBridge = FakeValveSdrBridge(
+      directPings = mapOf("dxb" to 25, "fra" to 60, "iad" to 110)
+    )
+    val scanEngine = PingEngine(
+      measurementProvider = ValveSdrMeasurementProvider(scanBridge),
+      ioDispatcher = dispatcher
+    )
+    val scanEvents = scanEngine.scanAll(listOf(samplePop("dxb"), samplePop("fra"), samplePop("iad"))).toList()
+    assertEquals(3, scanEvents.filterIsInstance<ScanEvent.PopCompleted>().size)
+    assertEquals(1, scanBridge.checkUpToDateCalls.get())
+
+    // Case B: Existing fresh data returns SUCCESS immediately without polling.
+    val freshBridge = FakeValveSdrBridge(upToDate = true, inProgress = false, directPings = mapOf("fra" to 40))
+    val freshProvider = ValveSdrMeasurementProvider(freshBridge)
+    assertEquals(MeasurementState.SUCCESS, freshProvider.ensurePingDataFresh(timeoutMs = 5_000L, pollIntervalMs = 100L))
+    assertEquals(1, freshBridge.checkUpToDateCalls.get())
+    assertEquals(40, freshProvider.measureDirectPopRtt("fra").rttMs)
+
+    // Case C: Refresh already in progress -> waits for completion WITHOUT calling CheckPingDataUpToDate().
+    var busyPolls = 0
+    val alreadyRunningBridge = FakeValveSdrBridge(
+      status = RelayNetworkAvailability.CURRENT,
+      upToDate = false,
+      directPings = mapOf("fra" to 52),
+      onIsInProgress = {
+        busyPolls++
+        busyPolls <= 2 // true on entry and first poll, false on second poll
+      }
+    )
+    val alreadyRunningProvider = ValveSdrMeasurementProvider(alreadyRunningBridge)
+    val busyResult = alreadyRunningProvider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 50L)
+    assertEquals(MeasurementState.SUCCESS, busyResult)
+    assertEquals(0, alreadyRunningBridge.checkUpToDateCalls.get())
+    assertEquals(52, alreadyRunningProvider.measureDirectPopRtt("fra").rttMs)
+
+    // Case D: Stale data triggers refresh via CheckPingDataUpToDate() and waits until completion.
+    var refreshStarted = false
+    var refreshPolls = 0
+    val refreshBridge = FakeValveSdrBridge(
+      status = RelayNetworkAvailability.CURRENT,
+      directPings = mapOf("fra" to 47),
+      onCheckUpToDate = {
+        refreshStarted = true
+        false
+      },
+      onIsInProgress = {
+        if (!refreshStarted) {
+          false
+        } else {
+          refreshPolls++
+          refreshPolls <= 2 // true right after checkPingDataUpToDate, completes on 2nd poll
+        }
+      }
+    )
+    val refreshProvider = ValveSdrMeasurementProvider(refreshBridge)
+    assertEquals(MeasurementState.SUCCESS, refreshProvider.ensurePingDataFresh(timeoutMs = 2_000L, pollIntervalMs = 50L))
+    assertEquals(1, refreshBridge.checkUpToDateCalls.get())
+    assertEquals(47, refreshProvider.measureDirectPopRtt("fra").rttMs)
+
+    // Case E: Refresh timeout never returns SUCCESS with old data.
+    val timeoutBridge = FakeValveSdrBridge(
+      status = RelayNetworkAvailability.ATTEMPTING,
+      upToDate = false,
+      inProgress = true,
+      directPings = mapOf("fra" to 33)
+    )
+    val timeoutProvider = ValveSdrMeasurementProvider(timeoutBridge)
+    val timeoutState = timeoutProvider.ensurePingDataFresh(timeoutMs = 200L, pollIntervalMs = 50L)
+    assertEquals(MeasurementState.INITIALIZING, timeoutState)
+    val readAfterTimeout = timeoutProvider.measureDirectPopRtt("fra")
+    assertEquals(MeasurementState.INITIALIZING, readAfterTimeout.state)
+    assertNull(readAfterTimeout.rttMs)
+
+    // Case F: Cancellation during refresh wait propagates CancellationException.
+    val cancelBridge = FakeValveSdrBridge(
+      status = RelayNetworkAvailability.ATTEMPTING,
+      upToDate = false,
+      inProgress = true
+    )
+    val cancelProvider = ValveSdrMeasurementProvider(cancelBridge)
+    val job = async {
+      cancelProvider.ensurePingDataFresh(timeoutMs = 10_000L, pollIntervalMs = 100L)
+    }
+    testScheduler.advanceTimeBy(150L)
+    job.cancel(CancellationException("user cancelled"))
+    var caughtCancel = false
+    try {
+      job.await()
+    } catch (_: CancellationException) {
+      caughtCancel = true
+    }
+    assertTrue("Expected CancellationException during refresh wait", caughtCancel)
+
+    // Case G: Stale data stays unavailable until refreshed (never returns SUCCESS on old data).
+    val unrefreshedBridge = FakeValveSdrBridge(
+      status = RelayNetworkAvailability.CURRENT,
+      upToDate = false,
+      inProgress = false,
+      directPings = mapOf("fra" to 29)
+    )
+    val unrefreshedEngine = PingEngine(
+      measurementProvider = ValveSdrMeasurementProvider(unrefreshedBridge),
+      ioDispatcher = dispatcher
+    )
+    val staleEvents = unrefreshedEngine.scanAll(listOf(samplePop("fra"))).toList()
+    assertEquals(1, staleEvents.size)
+    assertTrue(staleEvents.single() is ScanEvent.RefreshIncomplete)
+    assertEquals(MeasurementState.STALE, (staleEvents.single() as ScanEvent.RefreshIncomplete).state)
+    assertEquals(0, unrefreshedBridge.directPingCalls.get())
   }
 
   @Test
   fun `ValveSdrMeasurementProvider propagates CancellationException`() = runTest {
     val bridge = FakeValveSdrBridge(throwOnDirectPing = CancellationException("cancelled"))
     val provider = ValveSdrMeasurementProvider(bridge)
+    assertEquals(MeasurementState.SUCCESS, provider.ensurePingDataFresh())
     var caught = false
     try {
       provider.measureDirectPopRtt("fra")
@@ -392,19 +555,28 @@ class PingEngineUnitTest {
     assertEquals(setOf("dxb", "fra", "iad"), completedEvents.map { it.pop.id }.toSet())
     assertEquals(3, completedEvents.maxOf { it.completedCount })
     assertTrue(completedEvents.all { it.result.hasValidRtt })
-    assertTrue(completedEvents.all { it.result.jitterMs == null && it.result.packetLossPercent == null && it.result.stabilityScore == null })
+    assertTrue(completedEvents.all {
+      it.result.jitterMs == null &&
+        it.result.packetLossPercent == null &&
+        it.result.stabilityScore == null &&
+        it.result.sampleCount == null &&
+        it.result.confidence == MeasurementConfidence.MEDIUM
+    })
+    assertEquals(1, bridge.checkUpToDateCalls.get())
   }
 
   @Test
-  fun `runLiveStressTest returns honest UNAVAILABLE with null metrics when provider unavailable`() = runTest {
+  fun `runLiveStressTest returns honest UNAVAILABLE with null metrics when provider unavailable or lacks time-series sampling`() = runTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
-    val engine = PingEngine(
+
+    // 1. Unavailable provider
+    val unavailableEngine = PingEngine(
       measurementProvider = ValveSdrMeasurementProvider(),
       ioDispatcher = dispatcher
     )
-    val states = engine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
-    assertEquals(1, states.size)
-    val only = states.single()
+    val unavailableStates = unavailableEngine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
+    assertEquals(1, unavailableStates.size)
+    val only = unavailableStates.single()
     assertFalse(only.isRunning)
     assertFalse(only.isCompleted)
     assertEquals(MeasurementState.UNAVAILABLE, only.availabilityState)
@@ -413,30 +585,60 @@ class PingEngineUnitTest {
     assertNull(only.packetLossPercent)
     assertNull(only.spikeCount)
     assertNull(only.stabilityScore)
+
+    // 2. Available scalar-only provider (supportsTimeSeriesSampling = false) must NOT be polled to fake stress metrics.
+    var scalarMeasureCalls = 0
+    val scalarProvider = fakeProvider(
+      available = true,
+      supportsTimeSeriesSampling = false
+    ) { pop, now ->
+      scalarMeasureCalls++
+      MeasurementResult(
+        popId = pop.id,
+        type = MeasurementType.DIRECT_POP_RTT,
+        source = MeasurementSource.VALVE_SDR_NATIVE,
+        state = MeasurementState.SUCCESS,
+        rttMs = 45,
+        sampleCount = null,
+        confidence = MeasurementConfidence.MEDIUM,
+        timestampMillis = now
+      )
+    }
+    val scalarEngine = PingEngine(measurementProvider = scalarProvider, ioDispatcher = dispatcher)
+    val scalarStates = scalarEngine.runLiveStressTest(samplePop(), durationSeconds = 5, intervalMs = 10L).toList()
+    assertEquals(1, scalarStates.size)
+    assertEquals(MeasurementState.UNAVAILABLE, scalarStates.single().availabilityState)
+    assertNull(scalarStates.single().jitterMs)
+    assertNull(scalarStates.single().packetLossPercent)
+    assertNull(scalarStates.single().p95PingMs)
+    assertEquals(0, scalarMeasureCalls)
   }
 
   @Test
-  fun `runLiveStressTest detects latency spikes, packet loss, and P95 latency with fake provider`() = runTest {
+  fun `runLiveStressTest detects latency spikes, packet loss, and P95 latency only when provider supports time-series sampling`() = runTest {
     val dispatcher = StandardTestDispatcher(testScheduler)
     val responses = ArrayDeque<Int?>(listOf(40, 42, 110, null, 41))
-    val provider = fakeProvider { pop, now ->
+    val provider = fakeProvider(
+      available = true,
+      supportsTimeSeriesSampling = true
+    ) { pop, now ->
       val rtt = responses.removeFirstOrNull()
       if (rtt != null) {
         MeasurementResult(
           popId = pop.id,
           type = MeasurementType.DIRECT_POP_RTT,
-          source = MeasurementSource.VALVE_SDR_NATIVE,
+          source = MeasurementSource.DIRECT_GAME_SERVER,
           state = MeasurementState.SUCCESS,
           rttMs = rtt,
           sampleCount = 1,
-          confidence = MeasurementConfidence.HIGH,
+          confidence = MeasurementConfidence.LOW,
           timestampMillis = now
         )
       } else {
         MeasurementResult(
           popId = pop.id,
           type = MeasurementType.DIRECT_POP_RTT,
-          source = MeasurementSource.VALVE_SDR_NATIVE,
+          source = MeasurementSource.DIRECT_GAME_SERVER,
           state = MeasurementState.FAILED,
           rttMs = null,
           confidence = MeasurementConfidence.NONE,
@@ -456,6 +658,38 @@ class PingEngineUnitTest {
     assertEquals(110, finalState.p95PingMs)
     assertEquals(20, finalState.packetLossPercent)
     assertEquals(1, finalState.spikeCount)
+  }
+
+  @Test
+  fun `computeConfidence enforces sample-count and freshness semantics instead of equating official origin with HIGH`() {
+    assertEquals(
+      MeasurementConfidence.NONE,
+      PingEngine.computeConfidence(MeasurementType.LEGACY_EXPERIMENTAL_A2S, MeasurementState.SUCCESS, 5, 0L)
+    )
+    assertEquals(
+      MeasurementConfidence.MEDIUM,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, 10_000L, 300_000L)
+    )
+    assertEquals(
+      MeasurementConfidence.LOW,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, null, 200_000L, 300_000L)
+    )
+    assertEquals(
+      MeasurementConfidence.LOW,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 1, 10_000L, 300_000L)
+    )
+    assertEquals(
+      MeasurementConfidence.MEDIUM,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 2, 10_000L, 300_000L)
+    )
+    assertEquals(
+      MeasurementConfidence.HIGH,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 3, 10_000L, 300_000L)
+    )
+    assertEquals(
+      MeasurementConfidence.LOW,
+      PingEngine.computeConfidence(MeasurementType.DIRECT_POP_RTT, MeasurementState.SUCCESS, 5, 400_000L, 300_000L)
+    )
   }
 
   @Test
@@ -741,6 +975,109 @@ class PingEngineUnitTest {
     assertEquals(MeasurementType.RELAYED_DATACENTER_RTT, relRec.measurementType)
     assertEquals("lhr", relRec.viaRelayPopId)
     assertNull(relRec.hourlyStabilityScore)
+    assertEquals(com.example.core.model.RecommendationBasis.LIVE_AND_HISTORY, relOutcome.basis)
+  }
+
+  @Test
+  fun `SmartServerAdvisor distinguishes live-only, live-and-history, historical-only, old history, time-of-day, insufficient, and incompatible history`() {
+    val now = 1_700_000_000_000L
+    val hourMs = 60L * 60L * 1000L
+    val unmeasuredFra = SdrPopWithPing(pop = samplePop("fra"), pingResult = null)
+    val freshLiveFra = SdrPopWithPing(
+      pop = samplePop("fra"),
+      pingResult = PingResult(
+        popId = "fra", testedIp = "1.1.1.1", testedPort = 27015, avgPingMs = 52,
+        jitterMs = null, packetLossPercent = null, status = PingStatus.GOOD, stabilityScore = null,
+        lastTestedAt = now - 60_000L,
+        measurementType = MeasurementType.DIRECT_POP_RTT,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE,
+        measurementState = MeasurementState.SUCCESS,
+        sampleCount = null,
+        confidence = MeasurementConfidence.MEDIUM,
+        isLegacy = false
+      )
+    )
+
+    // 1. Recent live only (minSamples = 1) -> LIVE_MEASUREMENT basis, MEDIUM confidence (not HIGH)
+    val liveOnly = SmartServerAdvisor.recommendOutcome(
+      allPops = listOf(freshLiveFra),
+      history24h = emptyList(),
+      nowMillis = now,
+      minSamples = 1
+    ) as RecommendationOutcome.Available
+    assertEquals(com.example.core.model.RecommendationBasis.LIVE_MEASUREMENT, liveOnly.basis)
+    assertEquals(0, liveOnly.recommendation.historicalObservationCount)
+    assertEquals(60_000L, liveOnly.recommendation.liveAgeMs)
+    assertEquals(MeasurementConfidence.MEDIUM, liveOnly.recommendation.confidence)
+
+    // 2. Historical-only (no live reading, 2 history observations within 24h) -> HISTORICAL_PATTERN, LOW confidence
+    val recentHistory = listOf(
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 2 * hourMs, pingMs = 58, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false
+      ),
+      PingHistoryEntity(
+        popId = "fra", timestampMillis = now - 1 * hourMs, pingMs = 62, jitterMs = null, packetLossPercent = null,
+        measurementType = MeasurementType.DIRECT_POP_RTT.name,
+        measurementSource = MeasurementSource.VALVE_SDR_NATIVE.name,
+        measurementState = MeasurementState.SUCCESS.name,
+        confidence = MeasurementConfidence.MEDIUM.name,
+        isLegacy = false
+      )
+    )
+    val histOnly = SmartServerAdvisor.recommendOutcome(
+      allPops = listOf(unmeasuredFra),
+      history24h = recentHistory,
+      nowMillis = now
+    ) as RecommendationOutcome.Available
+    assertEquals(com.example.core.model.RecommendationBasis.HISTORICAL_PATTERN, histOnly.basis)
+    assertEquals(MeasurementConfidence.LOW, histOnly.recommendation.confidence)
+    assertNull(histOnly.recommendation.liveAgeMs)
+    assertEquals(2, histOnly.recommendation.historicalObservationCount)
+    assertEquals(60, histOnly.recommendation.expectedPingMs)
+    assertTrue(histOnly.recommendation.usedHourWindow)
+
+    // 3. Old history beyond historyMaxAgeMs -> Unavailable
+    val oldHistory = listOf(
+      recentHistory[0].copy(timestampMillis = now - 30 * hourMs),
+      recentHistory[1].copy(timestampMillis = now - 28 * hourMs)
+    )
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(
+        allPops = listOf(unmeasuredFra),
+        history24h = oldHistory,
+        nowMillis = now,
+        liveMaxAgeMs = 10 * 60_000L,
+        historyMaxAgeMs = 24 * hourMs
+      ) is RecommendationOutcome.Unavailable
+    )
+
+    // 4. Insufficient history (only 1 historical observation, no live) -> InsufficientData
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(
+        allPops = listOf(unmeasuredFra),
+        history24h = listOf(recentHistory.first()),
+        nowMillis = now,
+        minSamples = 2
+      ) is RecommendationOutcome.InsufficientData
+    )
+
+    // 5. Incompatible history-only measurement types -> IncompatibleData
+    val mixedHistory = listOf(
+      recentHistory[0],
+      recentHistory[1].copy(measurementType = MeasurementType.RELAYED_DATACENTER_RTT.name, viaRelayPopId = "lhr")
+    )
+    assertTrue(
+      SmartServerAdvisor.recommendOutcome(
+        allPops = listOf(unmeasuredFra),
+        history24h = mixedHistory,
+        nowMillis = now
+      ) is RecommendationOutcome.IncompatibleData
+    )
   }
 
   @Test

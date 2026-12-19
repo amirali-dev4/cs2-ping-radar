@@ -400,6 +400,9 @@ data class SmartRecommendation(
   val deltaFrom24hMs: Int,
   val measurementType: MeasurementType,
   val confidence: MeasurementConfidence,
-  val viaRelayPopId: String? = null
+  val viaRelayPopId: String? = null,
+  val basis: RecommendationBasis = RecommendationBasis.LIVE_AND_HISTORY,
+  val historicalObservationCount: Int = 0,
+  val liveAgeMs: Long? = null
 )
 

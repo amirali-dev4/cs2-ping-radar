@@ -87,12 +87,14 @@
     <string name="detail_unavailable_reason">Real Valve SDR RTT requires Steamworks SDK ISteamNetworkingUtils and Valve partner access. Standalone open-source GameNetworkingSockets on Android cannot query Valve\'s production SDR backbone.</string>
     <string name="measurement_unavailable_toast">Official Valve SDR measurement is unavailable on standalone Android (Steamworks SDK runtime required).</string>
     <string name="measurement_initializing_toast">SDR relay network measurement is still initializing. Try again shortly.</string>
+    <string name="measurement_stale_toast">SDR ping data is stale and has not been refreshed yet.</string>
     <string name="measurement_failed_toast">Measurement failed for %1$s</string>
     <string name="compare_winner_incompatible">Incompatible measurement types or legacy data — cannot compare</string>
     <string name="compare_winner_insufficient">Insufficient valid data to compare</string>
     <string name="compare_no_valid_measurements">No valid non-legacy measurements available to save</string>
     <string name="stress_unavailable_title">Live SDR Stress Test Unavailable</string>
     <string name="stress_unavailable_body">Sending A2S_INFO packets to Valve SDR relays does not measure CS2 latency. A valid Steamworks ISteamNetworkingUtils runtime or compatible game-server probe is required.</string>
+    <string name="stress_time_series_unsupported_body">The active provider exposes scalar RTT readings only and does not support independent time-series sampling for jitter, P95, packet loss, or spike detection.</string>
     <string name="settings_measurement_status_label">SDR Measurement Engine</string>
     <string name="settings_measurement_status_unavailable">Unavailable on standalone Android (Steamworks SDK ISteamNetworkingUtils required)</string>
     <string name="settings_measurement_status_available">Active (%1$s)</string>
@@ -126,6 +128,8 @@
 
     <!-- POP Detail -->
     <string name="detail_title">POP Telemetry</string>
+    <string name="detail_rtt_estimate_label">Estimated RTT</string>
+    <string name="detail_rtt_avg_label">Average RTT (%1$s samples)</string>
     <string name="detail_valve_sdr_title">Valve SDR - %1$s</string>
     <string name="detail_tested_relay">Tested Relay (IP:Port)</string>
     <string name="detail_pop_code">POP Code</string>
@@ -202,7 +206,7 @@
     <!-- Live 20s Match Stress Test -->
     <string name="stress_badge">LIVE MATCH SIMULATION</string>
     <string name="stress_title">20s Stability &amp; Spike Stress Test</string>
-    <string name="stress_subtitle">Sends 1 UDP packet/sec to catch sudden spikes &amp; loss</string>
+    <string name="stress_subtitle">Requires independent time-series sampling to detect spikes &amp; loss</string>
     <string name="stress_start">Run 20s Test</string>
     <string name="stress_stop">Stop</string>
     <string name="stress_sec_suffix">s</string>
@@ -232,13 +236,16 @@
 
     <!-- Smart 24h Hourly Advisor -->
     <string name="advisor_badge">SMART PICK FOR THIS HOUR</string>
-    <string name="advisor_window_insight">Based on %1$s samples near %2$s • %3$s%% stability</string>
-    <string name="advisor_24h_insight">Based on %1$s 24h samples • %2$s%% stability</string>
+    <string name="advisor_window_insight">Based on %1$s observations near %2$s • %3$s%% stability</string>
+    <string name="advisor_24h_insight">Based on %1$s 24h observations • %2$s%% stability</string>
+    <string name="advisor_basis_live">Live Reading</string>
+    <string name="advisor_basis_live_history">Live + History (%1$s)</string>
+    <string name="advisor_basis_history_only">Historical Estimate (%1$s)</string>
 
     <!-- Bento Quick Stats -->
     <string name="bento_coverage_title">SDR Coverage</string>
     <string name="bento_optimal_sub">%1$s optimal nodes</string>
-    <string name="bento_avg_ping_title">Avg Ping</string>
+    <string name="bento_avg_ping_title">Estimated RTT</string>
     <string name="bento_stability_sub">%1$s%% avg stability</string>
     <string name="bento_ready_sub">Tap Start to probe</string>
 

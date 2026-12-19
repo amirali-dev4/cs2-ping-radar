@@ -124,8 +124,8 @@ class SdrRepository(
     }
   }
 
-  suspend fun probeSinglePop(pop: SdrPop): PingResult {
-    val result = pingEngine.probePop(pop)
+  suspend fun probeSinglePop(pop: SdrPop, refreshIfNeeded: Boolean = false): PingResult {
+    val result = pingEngine.probePop(pop, refreshIfNeeded = refreshIfNeeded)
     persistResultIfMeasured(result)
     return result
   }
