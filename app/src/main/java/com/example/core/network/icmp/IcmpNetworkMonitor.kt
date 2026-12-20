@@ -24,6 +24,15 @@ interface IcmpNetworkMonitor {
 }
 
 /**
+ * Structured error thrown when registering the default-network change observer fails.
+ */
+class IcmpNetworkMonitorException(
+  val operation: String,
+  override val message: String,
+  cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+/**
  * Android implementation backed by [ConnectivityManager].
  *
  * Compatibility: uses the 1-arg `registerDefaultNetworkCallback(NetworkCallback)` overload
@@ -31,7 +40,13 @@ interface IcmpNetworkMonitor {
  * calls `bindProcessToNetwork()`.
  */
 class AndroidIcmpNetworkMonitor(
-  private val connectivityManager: ConnectivityManager
+  private val connectivityManager: ConnectivityManager,
+  private val registerCallback: (ConnectivityManager.NetworkCallback) -> Unit = { callback ->
+    connectivityManager.registerDefaultNetworkCallback(callback)
+  },
+  private val unregisterCallback: (ConnectivityManager.NetworkCallback) -> Unit = { callback ->
+    connectivityManager.unregisterNetworkCallback(callback)
+  }
 ) : IcmpNetworkMonitor {
 
   override fun captureDefaultNetwork(): IcmpNetworkSnapshot {
@@ -62,14 +77,20 @@ class AndroidIcmpNetworkMonitor(
       }
     }
 
-    val registered = runCatching {
-      connectivityManager.registerDefaultNetworkCallback(callback)
-      true
-    }.getOrDefault(false)
+    try {
+      registerCallback(callback)
+    } catch (e: Exception) {
+      val detail = e.message?.takeIf { it.isNotBlank() } ?: e::class.simpleName ?: "unknown error"
+      throw IcmpNetworkMonitorException(
+        operation = "registerDefaultNetworkCallback",
+        message = "registerDefaultNetworkCallback failed: $detail",
+        cause = e
+      )
+    }
 
     return AutoCloseable {
-      if (registered && unregistered.compareAndSet(false, true)) {
-        runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+      if (unregistered.compareAndSet(false, true)) {
+        runCatching { unregisterCallback(callback) }
       }
     }
   }

@@ -427,4 +427,94 @@ class IcmpDiagnosticRunnerTest {
       assertTrue(monitor.closed.get())
     }
   }
+
+  @Test
+  fun `runner does not probe any target when network callback registration fails`() = runTest {
+    val rootCause = IllegalStateException("Too many network requests")
+    val failingMonitor = object : IcmpNetworkMonitor {
+      override fun captureDefaultNetwork(): IcmpNetworkSnapshot = IcmpNetworkSnapshot(
+        network = fakeNetwork(),
+        transports = listOf("WIFI"),
+        hasInternetCapability = true,
+        isValidated = true,
+        isVpn = false
+      )
+
+      override fun observeDefaultNetworkChanges(
+        captured: IcmpNetworkSnapshot,
+        onChanged: () -> Unit
+      ): AutoCloseable {
+        throw IcmpNetworkMonitorException(
+          operation = "registerDefaultNetworkCallback",
+          message = "registerDefaultNetworkCallback failed: ${rootCause.message}",
+          cause = rootCause
+        )
+      }
+    }
+    val probeCount = AtomicInteger(0)
+    val runner = IcmpDiagnosticRunner(
+      networkMonitor = failingMonitor,
+      probeTarget = { _, _, _, seq, _ ->
+        probeCount.incrementAndGet()
+        IcmpAttemptResult(sequence = seq, status = IcmpAttemptStatus.TIMEOUT)
+      },
+      deviceMetadata = sampleDeviceMetadata,
+      attemptsPerPhase = 3,
+      attemptSpacingMs = 0L
+    )
+
+    val thrown = runCatching {
+      runner.run(listOf(samplePop())).toList()
+    }.exceptionOrNull()
+
+    assertEquals(0, probeCount.get())
+    assertTrue(thrown is IcmpNetworkMonitorException)
+    val error = thrown as IcmpNetworkMonitorException
+    assertEquals("registerDefaultNetworkCallback", error.operation)
+    assertEquals(rootCause, error.cause)
+  }
+
+  @Test
+  fun `target summary and copyable report count only attempts with requestSent true`() {
+    val attempts = listOf(
+      IcmpAttemptResult(sequence = 1, status = IcmpAttemptStatus.SOCKET_UNAVAILABLE, failingOperation = "socket", requestSent = false),
+      IcmpAttemptResult(sequence = 2, status = IcmpAttemptStatus.SOCKET_ERROR, failingOperation = "bind", requestSent = false),
+      IcmpAttemptResult(sequence = 3, status = IcmpAttemptStatus.SOCKET_ERROR, failingOperation = "sendto", errno = 101, errnoName = "ENETUNREACH", requestSent = false),
+      IcmpAttemptResult(sequence = 4, status = IcmpAttemptStatus.SOCKET_ERROR, failingOperation = "sendto", errorMessage = "Short send", requestSent = false),
+      IcmpAttemptResult(sequence = 5, status = IcmpAttemptStatus.RESPONDED, rttNanos = 20_000_000L, rttMs = 20.0, senderIp = "1.1.1.1", requestSent = true),
+      IcmpAttemptResult(sequence = 6, status = IcmpAttemptStatus.TIMEOUT, requestSent = true),
+      IcmpAttemptResult(sequence = 7, status = IcmpAttemptStatus.CANCELLED, requestSent = true),
+      IcmpAttemptResult(sequence = 8, status = IcmpAttemptStatus.NETWORK_CHANGED, requestSent = true)
+    )
+
+    val summary = IcmpTargetSummary.fromAttempts(attempts)
+
+    assertEquals(4, summary.attemptsSent)
+    assertEquals(1, summary.validReplies)
+    assertEquals(1, summary.timeoutCount)
+    assertEquals(4, summary.errorCount)
+
+    val report = IcmpDiagnosticReport(
+      scanId = "scan-attempts-sent",
+      generatedAtEpochMs = 1_766_200_000_000L,
+      deviceMetadata = sampleDeviceMetadata,
+      networkSnapshot = IcmpNetworkSnapshot.NONE,
+      networkChangedDuringRun = false,
+      pollSliceMs = 100,
+      attemptTimeoutMs = 1_000L,
+      attemptSpacingMs = 200L,
+      attemptsPerPhase = 8,
+      phases = listOf(
+        IcmpDiagnosticPhaseResult(
+          phase = IcmpDiagnosticPhase.EXTERNAL_CONTROL,
+          targetIp = "1.1.1.1",
+          status = IcmpPhaseStatus.RESPONDED,
+          attempts = attempts,
+          summary = summary
+        )
+      )
+    )
+
+    assertTrue(report.toCopyableText().contains("attempts_sent: 4, valid_replies: 1, timeouts: 1, errors: 4"))
+  }
 }

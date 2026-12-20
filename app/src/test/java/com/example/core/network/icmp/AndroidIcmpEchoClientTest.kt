@@ -30,7 +30,7 @@ class AndroidIcmpEchoClientTest {
   private class FakeIcmpSocketPlatform(
     private val openError: IcmpPlatformException? = null,
     private val bindError: IcmpPlatformException? = null,
-    private val onSend: (target: Inet4Address, payload: ByteArray) -> Unit = { _, _ -> },
+    private val onSend: (target: Inet4Address, payload: ByteArray) -> Int = { _, payload -> payload.size },
     private val onPoll: (sliceMs: Int, pollIndex: Int) -> Boolean = { _, _ -> false },
     private val onReceive: (receiveIndex: Int) -> ReceivedIcmpDatagram? = { null },
     private val onClose: (threadName: String) -> Unit = {}
@@ -67,8 +67,7 @@ class AndroidIcmpEchoClientTest {
       operationThreads += Thread.currentThread().name
       sendCount.incrementAndGet()
       lastSentPayload = payload.copyOf()
-      onSend(target, payload)
-      return payload.size
+      return onSend(target, payload)
     }
 
     override fun pollReadable(handle: IcmpSocketHandle, timeoutMs: Int): Boolean {
@@ -115,6 +114,7 @@ class AndroidIcmpEchoClientTest {
         sentPayload = payload.copyOf()
         // Advance monotonic clock by 42.5 ms before reply arrives
         clock.addAndGet(42_500_000L)
+        payload.size
       },
       onPoll = { _, idx -> idx == 0 },
       onReceive = { validReplyFrom("1.1.1.1", sentPayload!!, kernelId = 0xBEEF) }
@@ -130,6 +130,7 @@ class AndroidIcmpEchoClientTest {
     val result = client.probe(target = target, network = null, sequence = 9, timeoutMs = 1_000L, allowUnboundForTest = true)
 
     assertEquals(IcmpAttemptStatus.RESPONDED, result.status)
+    assertTrue(result.requestSent)
     assertEquals(9, result.sequence)
     assertEquals("1.1.1.1", result.senderIp)
     assertEquals(0xBEEF, result.kernelIdentifier)
@@ -151,6 +152,7 @@ class AndroidIcmpEchoClientTest {
     val platform = FakeIcmpSocketPlatform(
       onSend = { _, payload ->
         sentPayload = payload.copyOf()
+        payload.size
       },
       onPoll = { _, idx -> idx < 4 },
       onReceive = { idx ->
@@ -205,6 +207,7 @@ class AndroidIcmpEchoClientTest {
     val result = client.probe(target = target, network = null, sequence = 1, timeoutMs = 350L, allowUnboundForTest = true)
 
     assertEquals(IcmpAttemptStatus.TIMEOUT, result.status)
+    assertTrue(result.requestSent)
     assertNull(result.rttMs)
     assertNull(result.rttNanos)
     assertEquals(1, platform.sendCount.get())
@@ -234,6 +237,7 @@ class AndroidIcmpEchoClientTest {
     val result = client.probe(target = target, network = null, sequence = 1, timeoutMs = 500L, allowUnboundForTest = true)
 
     assertEquals(IcmpAttemptStatus.SOCKET_UNAVAILABLE, result.status)
+    assertEquals(false, result.requestSent)
     assertEquals("socket", result.failingOperation)
     assertEquals(13, result.errno)
     assertEquals("EACCES", result.errnoName)
@@ -266,6 +270,7 @@ class AndroidIcmpEchoClientTest {
     val result = client.probe(target = target, network = fakeNetwork, sequence = 2, timeoutMs = 500L)
 
     assertEquals(IcmpAttemptStatus.SOCKET_ERROR, result.status)
+    assertEquals(false, result.requestSent)
     assertEquals("bind", result.failingOperation)
     assertEquals(64, result.errno)
     assertEquals("ENONET", result.errnoName)
@@ -304,6 +309,7 @@ class AndroidIcmpEchoClientTest {
     )
 
     assertEquals(IcmpAttemptStatus.NETWORK_CHANGED, result.status)
+    assertTrue(result.requestSent)
     assertNull(result.rttMs)
     assertEquals(1, platform.closeCount.get())
     assertTrue(platform.pollSlices.all { it in 1..AndroidIcmpEchoClient.MAX_POLL_SLICE_MS })
@@ -359,8 +365,90 @@ class AndroidIcmpEchoClientTest {
     val result = client.probe(target = target, network = null, sequence = 1, timeoutMs = 500L)
 
     assertEquals(IcmpAttemptStatus.SOCKET_ERROR, result.status)
+    assertEquals(false, result.requestSent)
     assertEquals("bind", result.failingOperation)
     assertEquals(0, platform.openCount.get())
     assertEquals(0, platform.closeCount.get())
+  }
+
+  @Test
+  fun `send failure marks requestSent false and does not enter poll loop`() = runTest {
+    val target = Ipv4TargetPolicy.parseNumericIpv4("1.1.1.1")!!
+    val platform = FakeIcmpSocketPlatform(
+      onSend = { _, _ ->
+        throw IcmpPlatformException(
+          operation = "sendto",
+          errno = 101,
+          errnoName = "ENETUNREACH",
+          message = "Network is unreachable"
+        )
+      }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      probeDispatcher = StandardTestDispatcher(testScheduler)
+    )
+
+    val result = client.probe(target = target, network = null, sequence = 6, timeoutMs = 500L, allowUnboundForTest = true)
+
+    assertEquals(IcmpAttemptStatus.SOCKET_ERROR, result.status)
+    assertEquals(false, result.requestSent)
+    assertEquals("sendto", result.failingOperation)
+    assertEquals(101, result.errno)
+    assertEquals("ENETUNREACH", result.errnoName)
+    assertTrue(platform.pollSlices.isEmpty())
+    assertEquals(1, platform.closeCount.get())
+  }
+
+  @Test
+  fun `short send returns SOCKET_ERROR with requestSent false and skips polling`() = runTest {
+    val target = Ipv4TargetPolicy.parseNumericIpv4("1.1.1.1")!!
+    val platform = FakeIcmpSocketPlatform(
+      onSend = { _, payload -> payload.size - 4 }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      probeDispatcher = StandardTestDispatcher(testScheduler)
+    )
+
+    val result = client.probe(target = target, network = null, sequence = 7, timeoutMs = 500L, allowUnboundForTest = true)
+
+    assertEquals(IcmpAttemptStatus.SOCKET_ERROR, result.status)
+    assertEquals(false, result.requestSent)
+    assertEquals("sendto", result.failingOperation)
+    assertTrue(result.errorMessage.orEmpty().contains("Short"))
+    assertTrue(platform.pollSlices.isEmpty())
+    assertEquals(1, platform.closeCount.get())
+  }
+
+  @Test
+  fun `cancellation after confirmed full send reports requestSent true`() = runTest {
+    val clock = AtomicLong(0L)
+    val target = Ipv4TargetPolicy.parseNumericIpv4("1.1.1.1")!!
+
+    val platform = FakeIcmpSocketPlatform(
+      onPoll = { slice, _ ->
+        clock.addAndGet(slice * 1_000_000L)
+        throw CancellationException("stop after send")
+      }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      nanoTime = { clock.get() },
+      probeDispatcher = StandardTestDispatcher(testScheduler)
+    )
+
+    val result = client.probe(
+      target = target,
+      network = null,
+      sequence = 8,
+      timeoutMs = 2_000L,
+      allowUnboundForTest = true
+    )
+
+    assertEquals(IcmpAttemptStatus.CANCELLED, result.status)
+    assertTrue(result.requestSent)
+    assertEquals(1, platform.sendCount.get())
+    assertEquals(1, platform.closeCount.get())
   }
 }

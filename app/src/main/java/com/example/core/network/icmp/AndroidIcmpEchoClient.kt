@@ -77,6 +77,7 @@ class AndroidIcmpEchoClient(
     val closed = AtomicBoolean(false)
     var handle: IcmpSocketHandle? = null
     var ignoredPackets = 0
+    var requestSent = false
 
     try {
       handle = platform.openIcmpDatagramSocket()
@@ -94,21 +95,34 @@ class AndroidIcmpEchoClient(
 
       val sentAtNs = nanoTime()
       val deadlineNs = sentAtNs + boundedTimeoutMs * NANOS_PER_MS
-      platform.sendTo(handle, target, requestPacket)
+      val bytesSent = platform.sendTo(handle, target, requestPacket)
+      if (bytesSent != requestPacket.size) {
+        return@withContext IcmpAttemptResult(
+          sequence = seq16,
+          status = IcmpAttemptStatus.SOCKET_ERROR,
+          ignoredPackets = ignoredPackets,
+          failingOperation = "sendto",
+          errorMessage = "Short ICMP send: sent $bytesSent of ${requestPacket.size} bytes",
+          requestSent = false
+        )
+      }
+      requestSent = true
 
       while (true) {
         if (!coroutineContext.isActive) {
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.CANCELLED,
-            ignoredPackets = ignoredPackets
+            ignoredPackets = ignoredPackets,
+            requestSent = requestSent
           )
         }
         if (isNetworkChanged()) {
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.NETWORK_CHANGED,
-            ignoredPackets = ignoredPackets
+            ignoredPackets = ignoredPackets,
+            requestSent = requestSent
           )
         }
 
@@ -117,7 +131,8 @@ class AndroidIcmpEchoClient(
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.TIMEOUT,
-            ignoredPackets = ignoredPackets
+            ignoredPackets = ignoredPackets,
+            requestSent = requestSent
           )
         }
 
@@ -129,14 +144,16 @@ class AndroidIcmpEchoClient(
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.CANCELLED,
-            ignoredPackets = ignoredPackets
+            ignoredPackets = ignoredPackets,
+            requestSent = requestSent
           )
         }
         if (isNetworkChanged()) {
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.NETWORK_CHANGED,
-            ignoredPackets = ignoredPackets
+            ignoredPackets = ignoredPackets,
+            requestSent = requestSent
           )
         }
 
@@ -168,14 +185,16 @@ class AndroidIcmpEchoClient(
           rttMs = elapsedNs / NANOS_PER_MS.toDouble(),
           senderIp = datagram.senderIp,
           kernelIdentifier = parsed.kernelIdentifier,
-          ignoredPackets = ignoredPackets
+          ignoredPackets = ignoredPackets,
+          requestSent = requestSent
         )
       }
     } catch (_: CancellationException) {
       return@withContext IcmpAttemptResult(
         sequence = seq16,
         status = IcmpAttemptStatus.CANCELLED,
-        ignoredPackets = ignoredPackets
+        ignoredPackets = ignoredPackets,
+        requestSent = requestSent
       )
     } catch (e: IcmpPlatformException) {
       return@withContext IcmpAttemptResult(
@@ -185,7 +204,8 @@ class AndroidIcmpEchoClient(
         failingOperation = e.operation,
         errno = e.errno,
         errnoName = e.errnoName,
-        errorMessage = e.message
+        errorMessage = e.message,
+        requestSent = requestSent
       )
     } finally {
       val toClose = handle
@@ -194,7 +214,12 @@ class AndroidIcmpEchoClient(
       }
     }
     @Suppress("UNREACHABLE_CODE")
-    IcmpAttemptResult(sequence = seq16, status = IcmpAttemptStatus.TIMEOUT, ignoredPackets = ignoredPackets)
+    IcmpAttemptResult(
+      sequence = seq16,
+      status = IcmpAttemptStatus.TIMEOUT,
+      ignoredPackets = ignoredPackets,
+      requestSent = requestSent
+    )
   }
 
   companion object {

@@ -16,6 +16,7 @@ import com.example.core.network.icmp.IcmpDiagnosticRunner
 import com.example.core.network.icmp.IcmpNetworkSnapshot
 import com.example.core.network.icmp.IcmpPhaseStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,10 +60,10 @@ class IcmpDiagnosticsViewModel(
   private var runJob: Job? = null
 
   fun startDiagnostic(pops: List<SdrPop>) {
-    if (runJob?.isActive == true) return
+    if (runJob != null) return
 
     _uiState.value = IcmpDiagnosticsUiState(runState = IcmpDiagnosticRunState.RUNNING)
-    runJob = viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
       try {
         runner.run(pops).collect { event ->
           when (event) {
@@ -128,15 +129,18 @@ class IcmpDiagnosticsViewModel(
           )
         }
       } finally {
-        runJob = null
+        if (runJob === coroutineContext[Job]) {
+          runJob = null
+        }
       }
     }
+    runJob = job
+    job.start()
   }
 
   fun stopDiagnostic() {
     val active = runJob ?: return
     active.cancel(CancellationException("Stopped by user"))
-    runJob = null
     _uiState.update { current ->
       if (current.runState != IcmpDiagnosticRunState.RUNNING) return@update current
       val cancelledPhases = current.phases.map { phase ->
@@ -155,7 +159,6 @@ class IcmpDiagnosticsViewModel(
 
   override fun onCleared() {
     runJob?.cancel(CancellationException("ViewModel cleared"))
-    runJob = null
     super.onCleared()
   }
 

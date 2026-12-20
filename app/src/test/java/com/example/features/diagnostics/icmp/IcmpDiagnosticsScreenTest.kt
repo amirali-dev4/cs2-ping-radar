@@ -233,4 +233,130 @@ class IcmpDiagnosticsScreenTest {
     assertTrue(ran)
     composeTestRule.onNodeWithTag("icmp_diag_copy_report_button").assertIsDisplayed()
   }
+
+  @Test
+  fun `viewModel and screen display explicit failure instead of NO_ECHO_REPLY when callback registration fails`() {
+    var probed = false
+    val cause = SecurityException("Network callback denied")
+    val failingMonitor = object : IcmpNetworkMonitor {
+      override fun captureDefaultNetwork(): IcmpNetworkSnapshot = fakeSnapshot()
+      override fun observeDefaultNetworkChanges(
+        captured: IcmpNetworkSnapshot,
+        onChanged: () -> Unit
+      ): AutoCloseable {
+        throw com.example.core.network.icmp.IcmpNetworkMonitorException(
+          operation = "registerDefaultNetworkCallback",
+          message = "registerDefaultNetworkCallback failed: ${cause.message}",
+          cause = cause
+        )
+      }
+    }
+    val runner = IcmpDiagnosticRunner(
+      networkMonitor = failingMonitor,
+      probeTarget = { _, _, _, seq, _ ->
+        probed = true
+        IcmpAttemptResult(sequence = seq, status = IcmpAttemptStatus.TIMEOUT)
+      },
+      deviceMetadata = sampleMeta,
+      attemptsPerPhase = 2,
+      attemptSpacingMs = 0L
+    )
+    val viewModel = IcmpDiagnosticsViewModel(runner = runner)
+
+    composeTestRule.setContent {
+      ProvideAppLocale(appLanguage = AppLanguage.EN) {
+        CS2PingRadarTheme(darkTheme = true, isPersian = false) {
+          IcmpDiagnosticsScreen(
+            pops = samplePops,
+            viewModel = viewModel,
+            onBack = {}
+          )
+        }
+      }
+    }
+
+    composeTestRule.onNodeWithTag("icmp_diag_run_button").performClick()
+    testDispatcher.scheduler.advanceUntilIdle()
+    composeTestRule.waitForIdle()
+
+    assertEquals(false, probed)
+    assertEquals(IcmpDiagnosticRunState.FAILED, viewModel.uiState.value.runState)
+    assertTrue(viewModel.uiState.value.errorMessage.orEmpty().contains("registerDefaultNetworkCallback"))
+    assertTrue(viewModel.uiState.value.errorMessage.orEmpty().contains("Network callback denied"))
+    composeTestRule.onNodeWithText("registerDefaultNetworkCallback failed: Network callback denied", useUnmergedTree = true)
+      .assertIsDisplayed()
+  }
+
+  @Test
+  fun `startDiagnostic is blocked while cancelled run is still executing cleanup and allowed after cleanup finishes`() = runTest(testDispatcher) {
+    val probeStarted = CompletableDeferred<Unit>()
+    val cleanupEntered = CompletableDeferred<Unit>()
+    val releaseCleanup = CompletableDeferred<Unit>()
+    var runCount = 0
+
+    val runner = IcmpDiagnosticRunner(
+      networkMonitor = fakeMonitor(),
+      probeTarget = { target, _, _, seq, _ ->
+        val thisRun = runCount
+        if (thisRun == 1) {
+          probeStarted.complete(Unit)
+          try {
+            CompletableDeferred<Unit>().await()
+          } finally {
+            cleanupEntered.complete(Unit)
+            with(kotlinx.coroutines.NonCancellable) {
+              kotlinx.coroutines.withContext(this) {
+                releaseCleanup.await()
+              }
+            }
+          }
+        }
+        IcmpAttemptResult(
+          sequence = seq,
+          status = IcmpAttemptStatus.RESPONDED,
+          rttNanos = 5_000_000L,
+          rttMs = 5.0,
+          senderIp = target.hostAddress,
+          requestSent = true
+        )
+      },
+      deviceMetadata = sampleMeta,
+      scanIdGenerator = {
+        runCount++
+        "vm-cleanup-$runCount"
+      },
+      attemptsPerPhase = 1,
+      attemptSpacingMs = 0L
+    )
+
+    val viewModel = IcmpDiagnosticsViewModel(runner = runner)
+    viewModel.startDiagnostic(samplePops)
+    testScheduler.runCurrent()
+    assertTrue(probeStarted.isCompleted)
+    assertEquals(1, runCount)
+    assertEquals(IcmpDiagnosticRunState.RUNNING, viewModel.uiState.value.runState)
+
+    // Cancel active run; previous job enters finally cleanup and suspends on releaseCleanup.
+    viewModel.stopDiagnostic()
+    testScheduler.runCurrent()
+    assertTrue(cleanupEntered.isCompleted)
+    assertEquals(IcmpDiagnosticRunState.CANCELLED, viewModel.uiState.value.runState)
+
+    // Attempting to start a second run during cleanup MUST be ignored.
+    viewModel.startDiagnostic(samplePops)
+    testScheduler.runCurrent()
+    assertEquals(1, runCount)
+    assertEquals(IcmpDiagnosticRunState.CANCELLED, viewModel.uiState.value.runState)
+
+    // Release cleanup gate so first run finishes completely.
+    releaseCleanup.complete(Unit)
+    advanceUntilIdle()
+
+    // Now a fresh run MUST start and complete normally.
+    viewModel.startDiagnostic(samplePops)
+    advanceUntilIdle()
+    assertEquals(2, runCount)
+    assertEquals(IcmpDiagnosticRunState.COMPLETED, viewModel.uiState.value.runState)
+    assertEquals("vm-cleanup-2", viewModel.uiState.value.scanId)
+  }
 }

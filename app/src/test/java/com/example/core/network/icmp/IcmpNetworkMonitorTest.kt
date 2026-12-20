@@ -221,4 +221,58 @@ class IcmpNetworkMonitorTest {
     subscription.close()
     assertTrue(shadowOf(cm).networkCallbacks.isEmpty())
   }
+
+  @Test
+  fun `close unregisters callback at most once when called multiple times`() {
+    val cm = connectivityManager()
+    configureActiveNetwork(
+      cm = cm,
+      transports = listOf(NetworkCapabilities.TRANSPORT_WIFI),
+      capabilities = listOf(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    )
+    val unregisterCount = AtomicInteger(0)
+    val monitor = AndroidIcmpNetworkMonitor(
+      connectivityManager = cm,
+      unregisterCallback = { callback ->
+        unregisterCount.incrementAndGet()
+        cm.unregisterNetworkCallback(callback)
+      }
+    )
+    val snapshot = monitor.captureDefaultNetwork()
+
+    val subscription = monitor.observeDefaultNetworkChanges(snapshot) { }
+    subscription.close()
+    subscription.close()
+    subscription.close()
+
+    assertEquals(1, unregisterCount.get())
+    assertTrue(shadowOf(cm).networkCallbacks.isEmpty())
+  }
+
+  @Test
+  fun `observeDefaultNetworkChanges surfaces structured failure when callback registration throws`() {
+    val cm = connectivityManager()
+    configureActiveNetwork(
+      cm = cm,
+      transports = listOf(NetworkCapabilities.TRANSPORT_WIFI),
+      capabilities = listOf(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    )
+    val rootCause = SecurityException("Caller missing network callback permission")
+    val monitor = AndroidIcmpNetworkMonitor(
+      connectivityManager = cm,
+      registerCallback = { throw rootCause }
+    )
+    val snapshot = monitor.captureDefaultNetwork()
+
+    val thrown = runCatching {
+      monitor.observeDefaultNetworkChanges(snapshot) { }
+    }.exceptionOrNull()
+
+    assertTrue(thrown is IcmpNetworkMonitorException)
+    val monitorError = thrown as IcmpNetworkMonitorException
+    assertEquals("registerDefaultNetworkCallback", monitorError.operation)
+    assertEquals(rootCause, monitorError.cause)
+    assertTrue(monitorError.message.contains("registerDefaultNetworkCallback"))
+    assertTrue(monitorError.message.contains("Caller missing network callback permission"))
+  }
 }

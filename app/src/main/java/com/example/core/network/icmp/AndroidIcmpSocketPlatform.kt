@@ -9,6 +9,7 @@ import java.io.FileDescriptor
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
+import java.net.SocketException
 
 /**
  * Android implementation of [IcmpSocketPlatform] using unprivileged datagram ping sockets
@@ -54,13 +55,24 @@ class AndroidIcmpSocketPlatform : IcmpSocketPlatform {
 
   override fun sendTo(handle: IcmpSocketHandle, target: Inet4Address, payload: ByteArray): Int {
     val fd = requireFd(handle)
-    return try {
+    return executeSend {
       // ICMP has no port; pass port 0 for SOCK_DGRAM/IPPROTO_ICMP.
       Os.sendto(fd, payload, 0, payload.size, 0, target, 0)
+    }
+  }
+
+  internal fun executeSend(block: () -> Int): Int {
+    return try {
+      block()
     } catch (e: ErrnoException) {
       throw e.toPlatformException(
         operation = "sendto",
         isUnavailable = isSocketUnavailableErrno(e.errno)
+      )
+    } catch (e: SocketException) {
+      throw e.toPlatformException(
+        operation = "sendto",
+        checkUnavailable = true
       )
     }
   }
@@ -102,20 +114,31 @@ class AndroidIcmpSocketPlatform : IcmpSocketPlatform {
   override fun receiveFrom(handle: IcmpSocketHandle, buffer: ByteArray): ReceivedIcmpDatagram? {
     val fd = requireFd(handle)
     val senderAddress = InetSocketAddress(0)
-    return try {
+    return executeReceive {
       val bytesRead = Os.recvfrom(fd, buffer, 0, buffer.size, 0, senderAddress)
-      if (bytesRead <= 0) return null
-      val senderIp = (senderAddress.address as? Inet4Address)?.hostAddress ?: return null
+      if (bytesRead <= 0) return@executeReceive null
+      val senderIp = (senderAddress.address as? Inet4Address)?.hostAddress ?: return@executeReceive null
       ReceivedIcmpDatagram(
         senderIp = senderIp,
         bytes = buffer.copyOf(bytesRead)
       )
+    }
+  }
+
+  internal fun executeReceive(block: () -> ReceivedIcmpDatagram?): ReceivedIcmpDatagram? {
+    return try {
+      block()
     } catch (e: ErrnoException) {
       if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {
         null
       } else {
         throw e.toPlatformException(operation = "recvfrom", isUnavailable = false)
       }
+    } catch (e: SocketException) {
+      throw e.toPlatformException(
+        operation = "recvfrom",
+        checkUnavailable = false
+      )
     }
   }
 
@@ -153,6 +176,24 @@ class AndroidIcmpSocketPlatform : IcmpSocketPlatform {
       errnoName = name,
       message = detail,
       isUnavailable = isUnavailable,
+      cause = this
+    )
+  }
+
+  private fun SocketException.toPlatformException(
+    operation: String,
+    checkUnavailable: Boolean
+  ): IcmpPlatformException {
+    val causeErrno = cause as? ErrnoException
+    val errno = causeErrno?.errno
+    val errnoName = errno?.let { safeErrnoName(it) }
+    val detail = message?.takeIf { it.isNotBlank() } ?: errnoName ?: "SocketException during $operation"
+    return IcmpPlatformException(
+      operation = operation,
+      errno = errno,
+      errnoName = errnoName,
+      message = detail,
+      isUnavailable = checkUnavailable && errno != null && isSocketUnavailableErrno(errno),
       cause = this
     )
   }

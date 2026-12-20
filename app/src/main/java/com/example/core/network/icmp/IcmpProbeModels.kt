@@ -48,7 +48,8 @@ data class IcmpAttemptResult(
   val failingOperation: String? = null,
   val errno: Int? = null,
   val errnoName: String? = null,
-  val errorMessage: String? = null
+  val errorMessage: String? = null,
+  val requestSent: Boolean = false
 ) {
   val isSuccess: Boolean
     get() = status == IcmpAttemptStatus.RESPONDED && rttNanos != null && rttNanos >= 0L
@@ -91,7 +92,7 @@ data class IcmpTargetSummary(
         }
       }
 
-      val attemptsSent = attempts.count { it.failingOperation != "socket" && it.failingOperation != "bind" }
+      val attemptsSent = attempts.count { it.requestSent }
       val timeoutCount = attempts.count { it.status == IcmpAttemptStatus.TIMEOUT }
       val errorCount = attempts.count {
         it.status == IcmpAttemptStatus.SOCKET_ERROR || it.status == IcmpAttemptStatus.SOCKET_UNAVAILABLE
