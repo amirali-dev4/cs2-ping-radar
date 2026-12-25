@@ -30,6 +30,7 @@ class IcmpDiagnosticRunnerTest {
     private val snapshot: IcmpNetworkSnapshot
   ) : IcmpNetworkMonitor {
     val closed = AtomicBoolean(false)
+    val closeCount = AtomicInteger(0)
     val observeCount = AtomicInteger(0)
     private var changeListener: (() -> Unit)? = null
 
@@ -41,7 +42,10 @@ class IcmpDiagnosticRunnerTest {
     ): AutoCloseable {
       observeCount.incrementAndGet()
       changeListener = onChanged
-      return AutoCloseable { closed.set(true) }
+      return AutoCloseable {
+        closed.set(true)
+        closeCount.incrementAndGet()
+      }
     }
 
     fun triggerNetworkChange() {
@@ -516,5 +520,45 @@ class IcmpDiagnosticRunnerTest {
     )
 
     assertTrue(report.toCopyableText().contains("attempts_sent: 4, valid_replies: 1, timeouts: 1, errors: 4"))
+  }
+
+  @Test
+  fun `runner closes network monitor subscription once when collector cancels during Started event`() = runTest {
+    val monitor = FakeMonitor(
+      IcmpNetworkSnapshot(
+        network = fakeNetwork(),
+        transports = listOf("WIFI"),
+        hasInternetCapability = true,
+        isValidated = true,
+        isVpn = false
+      )
+    )
+    val probeCount = AtomicInteger(0)
+    val cancelReason = CancellationException("cancelled during Started emission")
+
+    val runner = IcmpDiagnosticRunner(
+      networkMonitor = monitor,
+      probeTarget = { _, _, _, seq, _ ->
+        probeCount.incrementAndGet()
+        IcmpAttemptResult(sequence = seq, status = IcmpAttemptStatus.TIMEOUT)
+      },
+      deviceMetadata = sampleDeviceMetadata,
+      attemptsPerPhase = 3,
+      attemptSpacingMs = 0L
+    )
+
+    val thrown = runCatching {
+      runner.run(listOf(samplePop())).collect { event ->
+        if (event is IcmpDiagnosticEvent.Started) {
+          throw cancelReason
+        }
+      }
+    }.exceptionOrNull()
+
+    assertTrue(thrown is CancellationException)
+    assertEquals(cancelReason, thrown)
+    assertEquals(1, monitor.observeCount.get())
+    assertEquals(1, monitor.closeCount.get())
+    assertEquals(0, probeCount.get())
   }
 }

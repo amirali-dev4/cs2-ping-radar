@@ -95,46 +95,46 @@ class IcmpDiagnosticRunner(
       networkChanged.set(true)
     }
 
-    val relaySelection = selectDeterministicEligibleRelay(pops)
-    val initialPhases = mutableListOf(
-      IcmpDiagnosticPhaseResult(
-        phase = IcmpDiagnosticPhase.LOOPBACK,
-        targetIp = LOOPBACK_IP,
-        status = IcmpPhaseStatus.PENDING,
-        note = "Direct low-level loopback proof (bypasses production Relay validator)"
-      ),
-      IcmpDiagnosticPhaseResult(
-        phase = IcmpDiagnosticPhase.EXTERNAL_CONTROL,
-        targetIp = externalControlIp,
-        status = IcmpPhaseStatus.PENDING,
-        note = "External IPv4 control baseline"
-      ),
-      IcmpDiagnosticPhaseResult(
-        phase = IcmpDiagnosticPhase.VALVE_RELAY,
-        targetIp = relaySelection?.canonicalIp,
-        status = IcmpPhaseStatus.PENDING,
-        popId = relaySelection?.popId,
-        relayPort = relaySelection?.port,
-        note = if (relaySelection != null) {
-          "Cached Valve SDR metadata (${relaySelection.popId}:${relaySelection.port})"
-        } else {
-          "No eligible globally-reachable IPv4 Relay found in cached metadata"
-        }
-      )
-    )
-
-    emit(
-      IcmpDiagnosticEvent.Started(
-        scanId = scanId,
-        networkSnapshot = snapshot,
-        phases = initialPhases.toList()
-      )
-    )
-
-    var socketUnavailableError: IcmpAttemptResult? = null
-    val results = initialPhases.toMutableList()
-
     try {
+      val relaySelection = selectDeterministicEligibleRelay(pops)
+      val initialPhases = mutableListOf(
+        IcmpDiagnosticPhaseResult(
+          phase = IcmpDiagnosticPhase.LOOPBACK,
+          targetIp = LOOPBACK_IP,
+          status = IcmpPhaseStatus.PENDING,
+          note = "Direct low-level loopback proof (bypasses production Relay validator)"
+        ),
+        IcmpDiagnosticPhaseResult(
+          phase = IcmpDiagnosticPhase.EXTERNAL_CONTROL,
+          targetIp = externalControlIp,
+          status = IcmpPhaseStatus.PENDING,
+          note = "External IPv4 control baseline"
+        ),
+        IcmpDiagnosticPhaseResult(
+          phase = IcmpDiagnosticPhase.VALVE_RELAY,
+          targetIp = relaySelection?.canonicalIp,
+          status = IcmpPhaseStatus.PENDING,
+          popId = relaySelection?.popId,
+          relayPort = relaySelection?.port,
+          note = if (relaySelection != null) {
+            "Cached Valve SDR metadata (${relaySelection.popId}:${relaySelection.port})"
+          } else {
+            "No eligible globally-reachable IPv4 Relay found in cached metadata"
+          }
+        )
+      )
+
+      emit(
+        IcmpDiagnosticEvent.Started(
+          scanId = scanId,
+          networkSnapshot = snapshot,
+          phases = initialPhases.toList()
+        )
+      )
+
+      var socketUnavailableError: IcmpAttemptResult? = null
+      val results = initialPhases.toMutableList()
+
       for (index in results.indices) {
         currentCoroutineContext().ensureActive()
         val template = results[index]
