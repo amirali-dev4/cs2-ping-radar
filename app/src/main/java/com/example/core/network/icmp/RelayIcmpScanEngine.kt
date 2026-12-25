@@ -42,19 +42,44 @@ class RelayIcmpScanBusyException(
  * - Closes the network subscription exactly once and releases the single-flight lock only after all
  *   child probes finish cleanup.
  */
-class RelayIcmpScanEngine(
+class RelayIcmpScanEngine private constructor(
   private val networkMonitor: IcmpNetworkMonitor,
-  private val probeTarget: suspend (
+  private val probeTargetWithStop: suspend (
     target: Inet4Address,
     network: Network?,
     timeoutMs: Long,
     sequence: Int,
-    isNetworkChanged: () -> Boolean
+    isNetworkChanged: () -> Boolean,
+    isStopped: () -> Boolean
   ) -> IcmpAttemptResult,
-  private val nanoTime: () -> Long = System::nanoTime,
-  private val nowEpochMs: () -> Long = System::currentTimeMillis,
-  private val scanIdGenerator: () -> String = { UUID.randomUUID().toString().take(8) }
+  private val cooperativeStop: Boolean,
+  private val nanoTime: () -> Long,
+  private val nowEpochMs: () -> Long,
+  private val scanIdGenerator: () -> String
 ) {
+
+  constructor(
+    networkMonitor: IcmpNetworkMonitor,
+    probeTarget: suspend (
+      target: Inet4Address,
+      network: Network?,
+      timeoutMs: Long,
+      sequence: Int,
+      isNetworkChanged: () -> Boolean
+    ) -> IcmpAttemptResult,
+    nanoTime: () -> Long = System::nanoTime,
+    nowEpochMs: () -> Long = System::currentTimeMillis,
+    scanIdGenerator: () -> String = { UUID.randomUUID().toString().take(8) }
+  ) : this(
+    networkMonitor = networkMonitor,
+    probeTargetWithStop = { target, network, timeoutMs, sequence, isNetworkChanged, _ ->
+      probeTarget(target, network, timeoutMs, sequence, isNetworkChanged)
+    },
+    cooperativeStop = false,
+    nanoTime = nanoTime,
+    nowEpochMs = nowEpochMs,
+    scanIdGenerator = scanIdGenerator
+  )
 
   constructor(
     networkMonitor: IcmpNetworkMonitor,
@@ -64,15 +89,17 @@ class RelayIcmpScanEngine(
     scanIdGenerator: () -> String = { UUID.randomUUID().toString().take(8) }
   ) : this(
     networkMonitor = networkMonitor,
-    probeTarget = { target, network, timeoutMs, sequence, isNetworkChanged ->
+    probeTargetWithStop = { target, network, timeoutMs, sequence, isNetworkChanged, isStopped ->
       client.probe(
         target = target,
         network = network,
         timeoutMs = timeoutMs,
         sequence = sequence,
-        isNetworkChanged = isNetworkChanged
+        isNetworkChanged = isNetworkChanged,
+        isCancelled = isStopped
       )
     },
+    cooperativeStop = true,
     nanoTime = nanoTime,
     nowEpochMs = nowEpochMs,
     scanIdGenerator = scanIdGenerator
@@ -90,12 +117,7 @@ class RelayIcmpScanEngine(
    */
   fun stopActiveScan(): Boolean {
     val control = activeRunControl ?: return false
-    return if (control.stoppedByUser.compareAndSet(false, true)) {
-      control.cancelAllWorkers("Scan stopped by user")
-      true
-    } else {
-      false
-    }
+    return control.triggerStop("Scan stopped by user", control.stoppedByUser)
   }
 
   fun nextScanId(): String = scanIdGenerator()
@@ -108,7 +130,7 @@ class RelayIcmpScanEngine(
     val startedAtEpochMs = nowEpochMs()
     val startNs = nanoTime()
     val deadlineNs = startNs + request.config.scanDeadlineMs * NANOS_PER_MS
-    val control = ActiveRunControl()
+    val control = ActiveRunControl(cooperativeStop = cooperativeStop)
     activeRunControl = control
     var subscription: AutoCloseable? = null
 
@@ -373,12 +395,14 @@ class RelayIcmpScanEngine(
       val seq = nextSequence()
 
       val attempt = try {
-        probeTarget(
+        probeTargetWithStop(
           target.address,
           network,
           boundedTimeoutMs,
-          seq
-        ) { control.networkChanged.get() }
+          seq,
+          { control.networkChanged.get() },
+          { control.stoppedByUser.get() || control.deadlineExceeded.get() }
+        )
       } catch (e: CancellationException) {
         if (!parentContextIsActive()) throw e
         if (!control.isInterrupted() && deadlineNs - nanoTime() <= 0L) {
@@ -388,6 +412,13 @@ class RelayIcmpScanEngine(
         break
       }
 
+      if (attempt.status == IcmpAttemptStatus.CANCELLED && !parentContextIsActive()) {
+        throw CancellationException("Scan collector cancelled")
+      }
+
+      // Always retain the actual returned attempt outcome before handling interruption flags.
+      attempts += attempt
+
       if (attempt.status == IcmpAttemptStatus.NETWORK_CHANGED) {
         control.triggerStop("Default network changed", control.networkChanged)
         abortedEarly = true
@@ -395,17 +426,12 @@ class RelayIcmpScanEngine(
       }
 
       if (attempt.status == IcmpAttemptStatus.CANCELLED) {
-        if (!parentContextIsActive()) {
-          throw CancellationException("Scan collector cancelled")
-        }
         if (!control.isInterrupted() && deadlineNs - nanoTime() <= 0L) {
           control.triggerStop("Scan deadline exceeded", control.deadlineExceeded)
         }
         abortedEarly = true
         break
       }
-
-      attempts += attempt
 
       if (attempt.status == IcmpAttemptStatus.SOCKET_UNAVAILABLE) {
         socketUnavailable = true
@@ -432,7 +458,15 @@ class RelayIcmpScanEngine(
           ((remainingBeforeSpace + NANOS_PER_MS - 1L) / NANOS_PER_MS).coerceAtLeast(1L)
         )
         try {
-          delay(spaceMs)
+          coroutineScope {
+            val sleepJob = launch { delay(spaceMs) }
+            control.registerSpacing(sleepJob)
+            try {
+              sleepJob.join()
+            } finally {
+              control.unregisterSpacing(sleepJob)
+            }
+          }
         } catch (e: CancellationException) {
           if (!parentContextIsActive()) throw e
           abortedEarly = true
@@ -473,15 +507,18 @@ class RelayIcmpScanEngine(
     return if (raw == 0) 1 else raw
   }
 
-  private class ActiveRunControl {
+  private class ActiveRunControl(
+    private val cooperativeStop: Boolean
+  ) {
     val stoppedByUser = AtomicBoolean(false)
     val networkChanged = AtomicBoolean(false)
     val deadlineExceeded = AtomicBoolean(false)
     private val workerJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+    private val spacingJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
 
     fun register(job: Job) {
       workerJobs += job
-      if (isInterrupted()) {
+      if (!cooperativeStop && isInterrupted()) {
         job.cancel(CancellationException(stopReason()))
       }
     }
@@ -490,15 +527,27 @@ class RelayIcmpScanEngine(
       workerJobs -= job
     }
 
-    fun triggerStop(reason: String, flag: AtomicBoolean) {
-      if (flag.compareAndSet(false, true)) {
-        cancelAllWorkers(reason)
+    fun registerSpacing(job: Job) {
+      spacingJobs += job
+      if (isInterrupted()) {
+        job.cancel(CancellationException(stopReason()))
       }
     }
 
-    fun cancelAllWorkers(reason: String) {
-      val ex = CancellationException(reason)
-      workerJobs.forEach { it.cancel(ex) }
+    fun unregisterSpacing(job: Job) {
+      spacingJobs -= job
+    }
+
+    fun triggerStop(reason: String, flag: AtomicBoolean): Boolean {
+      if (flag.compareAndSet(false, true)) {
+        val ex = CancellationException(reason)
+        spacingJobs.forEach { it.cancel(ex) }
+        if (!cooperativeStop) {
+          workerJobs.forEach { it.cancel(ex) }
+        }
+        return true
+      }
+      return false
     }
 
     fun isInterrupted(): Boolean =

@@ -613,4 +613,226 @@ class RelayIcmpScanEngineTest {
     assertEquals(RelayIcmpTargetStatus.SKIPPED_DEADLINE, byIp["155.133.248.2"]!!.status)
     assertEquals(1, monitor.closeCount.get())
   }
+
+  private class FakeProbeHandle(val id: Int) : IcmpSocketHandle
+
+  private class CooperativeFakeSocketPlatform(
+    private val onPoll: (pollIndex: Int) -> Boolean
+  ) : IcmpSocketPlatform {
+    val openCount = AtomicInteger(0)
+    val sendCount = AtomicInteger(0)
+    val closeCount = AtomicInteger(0)
+    private val pollIndex = AtomicInteger(0)
+
+    override fun openIcmpDatagramSocket(): IcmpSocketHandle =
+      FakeProbeHandle(openCount.incrementAndGet())
+
+    override fun bindToNetwork(handle: IcmpSocketHandle, network: Network) = Unit
+
+    override fun sendTo(handle: IcmpSocketHandle, target: Inet4Address, payload: ByteArray): Int {
+      sendCount.incrementAndGet()
+      return payload.size
+    }
+
+    override fun pollReadable(handle: IcmpSocketHandle, timeoutMs: Int): Boolean =
+      onPoll(pollIndex.getAndIncrement())
+
+    override fun receiveFrom(handle: IcmpSocketHandle, buffer: ByteArray): ReceivedIcmpDatagram? = null
+
+    override fun close(handle: IcmpSocketHandle) {
+      closeCount.incrementAndGet()
+    }
+  }
+
+  @Test
+  fun `controlled Stop during in-flight probe after send preserves returned attempt with attemptsSent 1 and attemptsCompleted 1`() = runTest {
+    val monitor = FakeMonitor(onlineSnapshot())
+    lateinit var engine: RelayIcmpScanEngine
+    val platform = CooperativeFakeSocketPlatform(
+      onPoll = { idx ->
+        if (idx == 0) {
+          assertTrue(engine.stopActiveScan())
+        }
+        false
+      }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      probeDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+    )
+    engine = RelayIcmpScanEngine(
+      networkMonitor = monitor,
+      client = client
+    )
+
+    val events = engine.scan(
+      request(
+        targets = listOf(target("155.133.248.1")),
+        config = RelayIcmpScanConfig(
+          attemptsPerTarget = 3,
+          attemptTimeoutMs = 1_000L,
+          attemptSpacingMs = 0L,
+          maxConcurrentTargets = 1,
+          scanDeadlineMs = 30_000L
+        )
+      )
+    ).toList()
+
+    val report = events.filterIsInstance<RelayIcmpScanEvent.Completed>().single().report
+    val result = report.targetResults.single()
+    assertTrue(report.stoppedByUser)
+    assertEquals(RelayIcmpTargetStatus.CANCELLED, result.status)
+    assertEquals(1, result.attemptsSent)
+    assertEquals(1, result.attemptsCompleted)
+    assertEquals(1, result.attempts.size)
+    assertTrue(result.attempts.single().requestSent)
+    assertEquals(IcmpAttemptStatus.CANCELLED, result.attempts.single().status)
+    assertFalse(result.isCycleComplete)
+    assertEquals(1, platform.sendCount.get())
+    assertEquals(1, platform.closeCount.get())
+    assertEquals(1, monitor.closeCount.get())
+  }
+
+  @Test
+  fun `network change during in-flight probe after send retains returned attempt with requestSent true and never starts another attempt`() = runTest {
+    val monitor = FakeMonitor(onlineSnapshot())
+    val platform = CooperativeFakeSocketPlatform(
+      onPoll = { idx ->
+        if (idx == 0) {
+          monitor.triggerNetworkChange()
+        }
+        false
+      }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      probeDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+    )
+    val engine = RelayIcmpScanEngine(
+      networkMonitor = monitor,
+      client = client
+    )
+
+    val events = engine.scan(
+      request(
+        targets = listOf(target("155.133.248.1"), target("155.133.248.2")),
+        config = RelayIcmpScanConfig(
+          attemptsPerTarget = 3,
+          attemptTimeoutMs = 1_000L,
+          attemptSpacingMs = 0L,
+          maxConcurrentTargets = 1,
+          scanDeadlineMs = 30_000L
+        )
+      )
+    ).toList()
+
+    val report = events.filterIsInstance<RelayIcmpScanEvent.Completed>().single().report
+    assertTrue(report.networkChangedDuringRun)
+    val byIp = report.targetResults.associateBy { it.relayIp }
+    val first = byIp["155.133.248.1"]!!
+    val second = byIp["155.133.248.2"]!!
+    assertEquals(RelayIcmpTargetStatus.NETWORK_CHANGED, first.status)
+    assertEquals(1, first.attemptsSent)
+    assertEquals(1, first.attemptsCompleted)
+    assertTrue(first.attempts.single().requestSent)
+    assertEquals(IcmpAttemptStatus.NETWORK_CHANGED, first.attempts.single().status)
+    assertEquals(RelayIcmpTargetStatus.NETWORK_CHANGED, second.status)
+    assertEquals(0, second.attemptsSent)
+    assertEquals(0, second.attemptsCompleted)
+    assertEquals(1, platform.sendCount.get())
+    assertEquals(1, platform.closeCount.get())
+    assertEquals(1, monitor.closeCount.get())
+  }
+
+  @Test
+  fun `deadline interruption preserves completed attempts without fabricating unreturned attempt and keeps DEADLINE_EXCEEDED distinct`() = runTest {
+    val monitor = FakeMonitor(onlineSnapshot())
+    val fakeNano = AtomicLong(0L)
+    val engine = RelayIcmpScanEngine(
+      networkMonitor = monitor,
+      probeTarget = { target, _, _, seq, _ ->
+        if (seq == 1) {
+          fakeNano.addAndGet(400_000_000L)
+          IcmpAttemptResult(
+            sequence = seq,
+            status = IcmpAttemptStatus.RESPONDED,
+            rttNanos = 25_000_000L,
+            rttMs = 25.0,
+            senderIp = target.hostAddress,
+            requestSent = true
+          )
+        } else {
+          // Never returns an outcome; deadline fires mid-flight.
+          fakeNano.addAndGet(1_000_000_000L)
+          throw CancellationException("in-flight deadline")
+        }
+      },
+      nanoTime = { fakeNano.get() }
+    )
+
+    val events = engine.scan(
+      request(
+        targets = listOf(target("155.133.248.1")),
+        config = RelayIcmpScanConfig(
+          attemptsPerTarget = 3,
+          attemptTimeoutMs = 1_000L,
+          attemptSpacingMs = 0L,
+          maxConcurrentTargets = 1,
+          scanDeadlineMs = 1_000L
+        )
+      )
+    ).toList()
+
+    val report = events.filterIsInstance<RelayIcmpScanEvent.Completed>().single().report
+    assertTrue(report.deadlineExceeded)
+    assertFalse(report.stoppedByUser)
+    assertFalse(report.networkChangedDuringRun)
+    val result = report.targetResults.single()
+    assertEquals(RelayIcmpTargetStatus.DEADLINE_EXCEEDED, result.status)
+    assertEquals(1, result.attemptsSent)
+    assertEquals(1, result.attemptsCompleted)
+    assertEquals(IcmpAttemptStatus.RESPONDED, result.attempts.single().status)
+    assertFalse(result.isCycleComplete)
+    assertEquals(1, monitor.closeCount.get())
+  }
+
+  @Test
+  fun `external collector cancellation still propagates CancellationException and never emits Completed`() = runTest {
+    val monitor = FakeMonitor(onlineSnapshot())
+    val pollEntered = CompletableDeferred<Unit>()
+    val platform = CooperativeFakeSocketPlatform(
+      onPoll = {
+        pollEntered.complete(Unit)
+        false
+      }
+    )
+    val client = AndroidIcmpEchoClient(
+      platform = platform,
+      probeDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+    )
+    val engine = RelayIcmpScanEngine(
+      networkMonitor = monitor,
+      client = client
+    )
+
+    val emitted = mutableListOf<RelayIcmpScanEvent>()
+    var propagated: Throwable? = null
+    val job = launch {
+      try {
+        engine.scan(request(listOf(target("155.133.248.1")))).collect { emitted += it }
+      } catch (t: Throwable) {
+        propagated = t
+        throw t
+      }
+    }
+
+    pollEntered.await()
+    job.cancel(CancellationException("external cancel"))
+    job.join()
+
+    assertTrue(propagated is CancellationException)
+    assertFalse(emitted.any { it is RelayIcmpScanEvent.Completed })
+    assertEquals(1, platform.closeCount.get())
+    assertEquals(1, monitor.closeCount.get())
+  }
 }

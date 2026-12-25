@@ -44,6 +44,7 @@ class AndroidIcmpEchoClient(
     timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     sequence: Int = nextSequence(),
     isNetworkChanged: () -> Boolean = { false },
+    isCancelled: () -> Boolean = { false },
     allowUnboundForTest: Boolean = false
   ): IcmpAttemptResult = withContext(probeDispatcher) {
     val targetIp = target.hostAddress ?: return@withContext IcmpAttemptResult(
@@ -64,7 +65,7 @@ class AndroidIcmpEchoClient(
       )
     }
 
-    if (!coroutineContext.isActive) {
+    if (!coroutineContext.isActive || isCancelled()) {
       return@withContext IcmpAttemptResult(sequence = seq16, status = IcmpAttemptStatus.CANCELLED)
     }
     if (isNetworkChanged()) {
@@ -86,7 +87,7 @@ class AndroidIcmpEchoClient(
         platform.bindToNetwork(handle, network)
       }
 
-      if (!coroutineContext.isActive) {
+      if (!coroutineContext.isActive || isCancelled()) {
         return@withContext IcmpAttemptResult(sequence = seq16, status = IcmpAttemptStatus.CANCELLED)
       }
       if (isNetworkChanged()) {
@@ -109,7 +110,7 @@ class AndroidIcmpEchoClient(
       requestSent = true
 
       while (true) {
-        if (!coroutineContext.isActive) {
+        if (!coroutineContext.isActive || isCancelled()) {
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.CANCELLED,
@@ -140,7 +141,7 @@ class AndroidIcmpEchoClient(
         val pollSliceMs = minOf(MAX_POLL_SLICE_MS.toLong(), remainingMs).toInt()
         val readable = platform.pollReadable(handle, pollSliceMs)
 
-        if (!coroutineContext.isActive) {
+        if (!coroutineContext.isActive || isCancelled()) {
           return@withContext IcmpAttemptResult(
             sequence = seq16,
             status = IcmpAttemptStatus.CANCELLED,
